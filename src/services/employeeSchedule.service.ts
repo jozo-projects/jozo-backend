@@ -686,6 +686,8 @@ class EmployeeScheduleService {
     const { status, rejectedReason } = data
     const now = new Date()
 
+    if (status === EmployeeScheduleStatus.Completed) this.assertShiftEnded(schedule, now)
+
     const updateData: any = {
       status,
       updatedAt: now
@@ -731,7 +733,11 @@ class EmployeeScheduleService {
         break
     }
 
-    const result = await databaseService.employeeSchedules.updateOne({ _id: new ObjectId(id) }, { $set: updateData })
+    const filter = status === EmployeeScheduleStatus.Completed ? this.completionFilter(schedule) : { _id: new ObjectId(id) }
+    const result = await databaseService.employeeSchedules.updateOne(filter, { $set: updateData })
+    if (status === EmployeeScheduleStatus.Completed && result.matchedCount === 0) {
+      throw new ErrorWithStatus({ message: 'Lịch làm việc đã thay đổi, vui lòng thử lại', status: 409 })
+    }
 
     if (result.modifiedCount > 0) {
       // Emit event để notify nhân viên về status change
@@ -841,8 +847,9 @@ class EmployeeScheduleService {
       })
     }
 
+    this.assertShiftEnded(schedule, new Date())
     const result = await databaseService.employeeSchedules.updateOne(
-      { _id: new ObjectId(id) },
+      this.completionFilter(schedule),
       {
         $set: {
           status: EmployeeScheduleStatus.Completed,
@@ -851,8 +858,30 @@ class EmployeeScheduleService {
         }
       }
     )
+    if (result.matchedCount === 0) {
+      throw new ErrorWithStatus({ message: 'Lịch làm việc đã thay đổi, vui lòng thử lại', status: 409 })
+    }
 
     return result.modifiedCount
+  }
+
+  private assertShiftEnded(schedule: EmployeeSchedule, now: Date) {
+    const end = this.calculateEndDateTime(schedule.date, schedule.shiftType, schedule.salarySnapshot, schedule.customStartTime, schedule.customEndTime)
+    if (!Number.isFinite(end.getTime()) || now < end) {
+      throw new ErrorWithStatus({ message: 'Không thể hoàn thành ca trước giờ kết thúc theo lịch', status: HTTP_STATUS_CODE.BAD_REQUEST })
+    }
+  }
+
+  private completionFilter(schedule: EmployeeSchedule) {
+    return {
+      _id: schedule._id,
+      status: schedule.status,
+      date: schedule.date,
+      shiftType: schedule.shiftType,
+      customStartTime: schedule.customStartTime ?? null,
+      customEndTime: schedule.customEndTime ?? null,
+      salarySnapshot: schedule.salarySnapshot ?? null
+    } as any
   }
 
   /**
@@ -1179,7 +1208,7 @@ class EmployeeScheduleService {
 
     console.log(`[Auto Complete Shifts] Found ${schedules.length} in-progress schedules without completedAt`)
 
-    const toComplete = []
+    let completedCount = 0
 
     for (const schedule of schedules) {
       const endTime = this.calculateEndDateTime(
@@ -1197,25 +1226,16 @@ class EmployeeScheduleService {
       )
 
       if (shouldComplete) {
-        toComplete.push(schedule._id)
+        const result = await databaseService.employeeSchedules.updateOne(
+          { ...this.completionFilter(schedule), completedAt: { $exists: false } },
+          { $set: { status: EmployeeScheduleStatus.Completed, completedAt: now, updatedAt: now } }
+        )
+        completedCount += result.modifiedCount
       }
     }
 
-    if (toComplete.length > 0) {
-      await databaseService.employeeSchedules.updateMany(
-        { _id: { $in: toComplete } },
-        {
-          $set: {
-            status: EmployeeScheduleStatus.Completed,
-            completedAt: now,
-            updatedAt: now
-          }
-        }
-      )
-      console.log(`✅ Auto completed ${toComplete.length} shifts`)
-    }
-
-    return toComplete.length
+    if (completedCount > 0) console.log(`✅ Auto completed ${completedCount} shifts`)
+    return completedCount
   }
 
   /**
@@ -1247,7 +1267,7 @@ class EmployeeScheduleService {
     const shiftInfo = this.getShiftInfoFromSnapshot(shiftType, salarySnapshot, { customStartTime, customEndTime })
     const [startHours, startMinutes] = shiftInfo.startTime.split(':').map(Number)
     const [hours, minutes] = shiftInfo.endTime.split(':').map(Number)
-    let endDateTime = dayjs(date).hour(hours).minute(minutes).second(0).millisecond(0)
+    let endDateTime = dayjs(date).tz('Asia/Ho_Chi_Minh').hour(hours).minute(minutes).second(0).millisecond(0)
 
     if (hours < startHours || (hours === startHours && minutes <= startMinutes)) {
       endDateTime = endDateTime.add(1, 'day')
@@ -1809,6 +1829,18 @@ class EmployeeScheduleService {
     if (currentLength > bestLength) {
       bestLength = currentLength
       bestStart = currentStart
+    }
+
+    // Include the contiguous segment spanning midnight when selecting the longest shift.
+    if (assignedHours[0] === 0 && assignedHours[assignedHours.length - 1] === 23 && assignedHours.length < 24) {
+      let leading = 0
+      while (assignedHours[leading] === leading) leading++
+      let trailing = 0
+      while (assignedHours[assignedHours.length - 1 - trailing] === 23 - trailing) trailing++
+      if (leading + trailing > bestLength) {
+        bestLength = leading + trailing
+        bestStart = 24 - trailing
+      }
     }
 
     const startHour = bestStart

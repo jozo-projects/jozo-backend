@@ -11,6 +11,7 @@ import { onlineBookingService } from '~/services/onlineBooking.service'
 export const createOnlineBooking = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { customerName, customerPhone, customerEmail, roomType, startTime, endTime, note, activityType } = req.body
+    const eventEnabled = req.body.eventEnabled === 'true' || req.body.eventEnabled === true
     const photoConsent = req.body.photoConsent === 'true' || req.body.photoConsent === true
     const photoFiles = Array.isArray(req.files) ? req.files : []
 
@@ -33,13 +34,15 @@ export const createOnlineBooking = async (req: Request, res: Response, next: Nex
       endTime,
       note,
       activityType,
+      eventEnabled,
       photoConsent,
-      photoFiles: photoConsent ? photoFiles : []
+      photoFiles: eventEnabled || photoConsent ? photoFiles : [],
+      eventYoutubeVideoId: eventEnabled ? req.body.eventYoutubeVideoId : undefined
     }
 
     const result = await onlineBookingService.createOnlineBooking(bookingRequest)
 
-    res.status(HTTP_STATUS_CODE.CREATED).json(result)
+    res.set('Cache-Control', 'no-store').status(HTTP_STATUS_CODE.CREATED).json(result)
   } catch (error) {
     next(error)
   }

@@ -3,6 +3,7 @@ import { consumesMachineCapacity } from './machineOccupancy'
 describe('machine occupancy for existing schedules', () => {
   it('counts Dorm and Nintendo bookings, including legacy note tags', () => {
     expect(consumesMachineCapacity({ roomType: 'Dorm', activityType: 'music-box' })).toBe(true)
+    expect(consumesMachineCapacity({ activityType: 'music-box-and-nintendo-switch' })).toBe(true)
     expect(consumesMachineCapacity({ activityType: 'nintendo-switch' })).toBe(true)
     expect(consumesMachineCapacity({ note: 'Booking | [Nintendo Switch] hello' })).toBe(true)
   })

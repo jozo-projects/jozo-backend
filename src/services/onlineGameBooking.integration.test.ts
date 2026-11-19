@@ -13,9 +13,15 @@ describe('online booking capacity integration', () => {
     jest.spyOn(onlineBookingService as any, 'validateBookingRequest').mockImplementation(() => {})
     jest.spyOn(onlineBookingService as any, 'findAvailableRoomWithHardcode').mockResolvedValue({ room: { _id: new ObjectId(), roomName: 'test' }, assignedRoomType: RoomType.Small, upgraded: false })
     jest.spyOn(databaseService, 'roomSchedule', 'get').mockReturnValue({ findOne: jest.fn().mockResolvedValue(null), insertOne: jest.fn().mockRejectedValue(new Error('REACHED_INSERT')) } as never)
-    jest.spyOn(databaseService, 'roomDeviceAuthorizationStore', 'get').mockReturnValue({} as never)
+    jest.spyOn(databaseService, 'roomDeviceAuthorizationStore', 'get').mockReturnValue({ collection: () => ({ findOne: async () => null }) } as never)
   })
   afterEach(() => jest.restoreAllMocks())
+  it('honours the manual online switch before creating game bookings', async () => {
+    const config = require('./onlineGameBooking.config') as typeof import('./onlineGameBooking.config')
+    jest.spyOn(config, 'assertOnlineGameBookingAllowed').mockRejectedValue(new ErrorWithStatus({ message: 'disabled', status: 409 }))
+    await expect(onlineBookingService.createOnlineBooking({ ...request, activityType: 'music-box-and-nintendo-switch' })).rejects.toMatchObject({ status: 409 })
+    expect(databaseService.roomSchedule.insertOne).not.toHaveBeenCalled()
+  })
   it('checks game capacity before inserting an online game booking', async () => {
     const guard = jest.spyOn(capacity, 'assertGameCapacity').mockRejectedValue(new ErrorWithStatus({ message: 'full', status: 409 }))
     await expect(onlineBookingService.createOnlineBooking({ ...request, activityType: 'nintendo-switch' })).rejects.toMatchObject({ status: 409 })

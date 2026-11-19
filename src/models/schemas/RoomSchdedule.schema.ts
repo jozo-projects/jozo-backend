@@ -73,11 +73,12 @@ export class RoomSchedule {
   cancellationSource?: 'staff' | 'customer' | 'system'
   cancellationReason?: string
   note?: string
-  activityType?: 'nintendo-switch' | 'music-box'
+  activityType?: 'nintendo-switch' | 'music-box' | 'music-box-and-nintendo-switch'
   source?: BookingSource
   giftEnabled?: boolean
   photoDisplayState?: PhotoDisplayState
   photos?: SchedulePhoto[]
+  eventMedia?: { youtubeVideoId: string | null; photoIds: string[] }
   photoDisplayUpdatedAt?: Date
   photoDisplayUpdatedBy?: string
 

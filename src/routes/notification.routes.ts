@@ -8,8 +8,10 @@ import {
   deleteNotification
 } from '~/controllers/notification.controller'
 import { protect } from '~/middlewares/auth.middleware'
+import { createManualNotificationRouter } from './manualNotification.routes'
 
 const notificationRoutes = Router()
+notificationRoutes.use(createManualNotificationRouter())
 
 /**
  * Description: Get notifications list
@@ -45,6 +47,6 @@ notificationRoutes.put('/:id/read', protect([UserRole.Admin, UserRole.Staff]), m
  * Path: /api/notifications/:id
  * Method: DELETE
  */
-notificationRoutes.delete('/:id', protect([UserRole.Admin, UserRole.Staff]), deleteNotification)
+notificationRoutes.delete('/:id', protect([UserRole.Admin]), deleteNotification)
 
 export default notificationRoutes

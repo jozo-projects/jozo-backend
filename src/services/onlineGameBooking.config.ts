@@ -5,7 +5,7 @@ type Config = { _id: string; enabled: boolean }
 const collectionName = 'online_game_booking_config'
 export async function getOnlineGameBookingEnabled(db: Pick<Db, 'collection'>): Promise<boolean> {
   const config = await db.collection<Config>(collectionName).findOne({ _id: 'global' }, { readPreference: 'primary', maxTimeMS: 2000 })
-  if (!config) return true
+  if (!config || config.enabled === undefined) return true
   if (typeof config.enabled !== 'boolean') throw new Error('INVALID_GAME_BOOKING_CONFIG')
   return config.enabled
 }

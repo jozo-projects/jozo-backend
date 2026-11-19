@@ -10,13 +10,18 @@ import { invalidateLegacyDeviceSockets, mutateDeviceSlot } from '~/sockets/devic
 import { deviceAuthorizationChanged } from '~/services/roomDeviceAuthorization.events'
 import { getDeviceAuthorizationEnabled, setDeviceAuthorizationEnabled } from '~/services/roomDeviceAuthorization.config'
 
-const requireManagementAccessToken: RequestHandler = async (req, res, next) => {
+export const requireManagementAccessToken: RequestHandler = async (req, res, next) => {
   const match = /^Bearer ([^\s]+)$/.exec(req.get('Authorization') || '')
   if (!match) return res.status(401).json({ error: 'UNAUTHORIZED' })
   try {
     const token = await verifyToken(match[1])
     if (token.token_type !== TokenType.AccessToken) return res.status(401).json({ error: 'UNAUTHORIZED' })
-    return protect([UserRole.Admin, UserRole.Staff])(req, res, next)
+    return protect([UserRole.Admin, UserRole.Staff])(req, res, (error?: any) => {
+      if (error) return next(error)
+      // Derived only after both JWT and current account authorization succeed.
+      res.locals.pushSessionHash = createHash('sha256').update(match[1]).digest('hex')
+      return next()
+    })
   } catch {
     return res.status(401).json({ error: 'UNAUTHORIZED' })
   }

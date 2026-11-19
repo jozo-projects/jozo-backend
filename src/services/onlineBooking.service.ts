@@ -18,10 +18,13 @@ import {
 import { parseClientRoomTypeString, roomTypeFieldToEnum } from '~/utils/roomType'
 import { resolveBookingActivity } from '~/utils/bookingActivity'
 import { assertGameCapacity } from './gameCapacity'
+import { assertOnlineGameBookingAllowed } from './onlineGameBooking.config'
 import { withGameCapacityLock } from './gameCapacityLock'
 import databaseService from './database.service'
 import { emitBookingNotification, emitScheduleChanged } from './room.service'
 import fnbOrderService from './fnbOrder.service'
+import { persistEventBooking, prepareEvent } from './eventBooking'
+import { createBookingOwnerProof } from './bookingOwnerProof'
 import { uploadImageToCloudinary } from './cloudinary.service'
 
 dayjs.extend(utc)
@@ -38,6 +41,8 @@ interface OnlineBookingRequest {
   activityType?: string
   photoConsent?: boolean
   photoFiles?: Express.Multer.File[]
+  eventYoutubeVideoId?: string
+  eventEnabled?: boolean
 }
 
 interface RoomAvailabilityResult {
@@ -307,6 +312,7 @@ class OnlineBookingService {
 
   private async createOnlineBookingLocked(request: OnlineBookingRequest): Promise<any> {
     try {
+      const event = request.eventEnabled ? prepareEvent(request.eventYoutubeVideoId, !!request.photoConsent, request.photoFiles ?? []) : { photos: [], youtubeVideoId: null }
       let normalizedRoomType: RoomType
       try {
         normalizedRoomType = parseClientRoomTypeString(String(request.roomType))
@@ -326,6 +332,8 @@ class OnlineBookingService {
         throw new ErrorWithStatus({ message: 'Dịch vụ không hợp lệ', status: HTTP_STATUS_CODE.BAD_REQUEST })
       }
 
+
+      await assertOnlineGameBookingAllowed(databaseService.roomDeviceAuthorizationStore, activityType)
 
       // Validate request
       this.validateBookingRequest(requestWithType)
@@ -396,17 +404,50 @@ class OnlineBookingService {
 
       // Recheck against all active staff and customer schedules immediately before saving.
       await assertGameCapacity(newSchedule, databaseService.roomDeviceAuthorizationStore, databaseService.roomSchedule)
-      const result = await databaseService.roomSchedule.insertOne(newSchedule)
+      const scheduleId = new ObjectId()
+      newSchedule._id = scheduleId
+      const hasEvent = event.photos.length > 0 || event.youtubeVideoId !== null
+      if (hasEvent) {
+        newSchedule.eventMedia = { youtubeVideoId: event.youtubeVideoId, photoIds: event.photos.map((p) => p.id) }
+        if (event.photos.length) newSchedule.photoDisplayState = 'showing'
+      }
+      // Keep the digest isolated from schedule/lookup/socket reads. Ordinary bookings
+      // must not depend on the optional owner-credential store being available.
+      let ownerToken: string | undefined
+      try {
+        const ownerProof = createBookingOwnerProof(scheduleId.toString())
+        const credential = await databaseService.bookingOwnerCredentials.insertOne({ _id: scheduleId, digest: ownerProof.digest, createdAt: new Date() })
+        if (!credential.acknowledged) throw new Error('Owner credential write was not acknowledged')
+        ownerToken = ownerProof.token
+      } catch (error) {
+        if (request.eventEnabled) throw new Error('Owner credential unavailable')
+        // Do not log the error: database errors may contain credential material.
+        console.error('Booking owner credential unavailable; continuing without owner proof')
+      }
+      let result!: { insertedId: ObjectId }
+      try {
+        result = event.photos.length
+          ? await persistEventBooking(databaseService.roomSchedule, databaseService.eventMedia, newSchedule, event.photos)
+          : await databaseService.roomSchedule.insertOne(newSchedule)
+      } catch (error) {
+        // If acknowledgement is ambiguous, retain the digest unless absence is certain.
+        const saved = await databaseService.roomSchedule.findOne({ _id: scheduleId })
+        if (!saved && ownerToken) await databaseService.bookingOwnerCredentials.deleteOne({ _id: scheduleId })
+        else if (saved) result = { insertedId: scheduleId }
+        if (!saved) throw error
+      }
 
-      if (requestWithType.photoConsent && requestWithType.photoFiles?.length) {
-        const uploadedPhotos = await Promise.all(requestWithType.photoFiles.map(async (file, index) => {
-          const uploaded = await uploadImageToCloudinary(file.buffer, `room-schedules/${result.insertedId.toString()}/photos`) as { url?: string; publicId?: string }
-          if (!uploaded.url || !uploaded.publicId) throw new Error('Photo upload failed')
-          return { id: uploaded.publicId, url: uploaded.url, publicId: uploaded.publicId, position: index }
-        }))
-        await databaseService.roomSchedule.updateOne({ _id: result.insertedId }, { $set: { photos: uploadedPhotos, photoDisplayState: 'hidden' } })
-        newSchedule.photos = uploadedPhotos
-        newSchedule.photoDisplayState = 'hidden'
+      if (!request.eventEnabled && request.photoConsent && request.photoFiles?.length) {
+        try {
+          const uploadedPhotos = await Promise.all(request.photoFiles.map(async (file, position) => {
+            const uploaded = await uploadImageToCloudinary(file.buffer, `room-schedules/${result.insertedId.toString()}/photos`) as { url?: string; publicId?: string }
+            if (!uploaded.url || !uploaded.publicId) throw new Error('Photo upload failed')
+            return { id: uploaded.publicId, url: uploaded.url, publicId: uploaded.publicId, position }
+          }))
+          await databaseService.roomSchedule.updateOne({ _id: result.insertedId }, { $set: { photos: uploadedPhotos, photoDisplayState: 'hidden' } })
+          newSchedule.photos = uploadedPhotos
+          newSchedule.photoDisplayState = 'hidden'
+        } catch (error) { console.error('Legacy booking photo upload failed:', error) }
       }
 
       // Tự động tạo FNB order trống cho booking online
@@ -438,17 +479,18 @@ class OnlineBookingService {
         queueSongs: []
       }
 
-      emitBookingNotification(roomResult.room._id.toString(), bookingNotification)
+      try { emitBookingNotification(roomResult.room._id.toString(), bookingNotification) } catch (error) { console.error('Booking notification failed:', error) }
 
       newSchedule._id = result.insertedId
-      emitScheduleChanged(
+      try { emitScheduleChanged(
         'created',
         newSchedule,
         roomResult.room.roomId != null ? String(roomResult.room.roomId) : undefined
-      )
+      ) } catch (error) { console.error('Schedule notification failed:', error) }
 
       return {
         success: true,
+        ...(ownerToken ? { bookingOwnerProof: ownerToken } : {}),
         booking: {
           _id: result.insertedId.toString(),
           bookingCode: bookingCode, // Mã 4 chữ số (0000-9999)

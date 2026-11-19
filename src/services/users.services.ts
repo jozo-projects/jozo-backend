@@ -12,24 +12,31 @@ import { ObjectId } from 'mongodb'
 import { ErrorWithStatus } from '~/models/Error'
 import { HTTP_STATUS_CODE } from '~/constants/httpStatus'
 import { isValidMemberEmail } from '~/utils/common'
+import jwt from 'jsonwebtoken'
+import { createAuthSession, newSessionId } from './authSession.service'
 
 class UsersServices {
-  private signAccessToken(userId: string) {
+  private signAccessToken(userId: string, sessionId: string) {
     return signToken({
-      payload: { user_id: userId.toString(), token_type: TokenType.AccessToken },
+      payload: { user_id: userId.toString(), token_type: TokenType.AccessToken, session_id: sessionId },
       options: { expiresIn: process.env.ACCESS_TOKEN_EXPIRES_IN, algorithm: 'HS256' }
     })
   }
 
-  private signRefreshToken(userId: string) {
+  private signRefreshToken(userId: string, sessionId: string) {
     return signToken({
-      payload: { user_id: userId.toString(), token_type: TokenType.RefreshToken },
+      payload: { user_id: userId.toString(), token_type: TokenType.RefreshToken, session_id: sessionId },
       options: { expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN, algorithm: 'HS256' }
     })
   }
 
-  private signAccessTAndRefreshToken(userId: string) {
-    return Promise.all([this.signAccessToken(userId), this.signRefreshToken(userId)])
+  private async signAccessTAndRefreshToken(userId: string) {
+    const sessionId = newSessionId()
+    const tokens = await Promise.all([this.signAccessToken(userId, sessionId), this.signRefreshToken(userId, sessionId)])
+    const expirations = tokens.map(token => (jwt.decode(token as string) as jwt.JwtPayload | null)?.exp)
+    if (expirations.some(exp => !Number.isSafeInteger(exp))) throw new Error('AUTH_SESSION_EXPIRY_REQUIRED')
+    await createAuthSession(sessionId, userId, new Date(Math.max(...(expirations as number[])) * 1000))
+    return tokens
   }
 
   async register(payload: RegisterRequestBody) {

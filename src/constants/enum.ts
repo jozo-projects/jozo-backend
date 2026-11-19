@@ -110,7 +110,9 @@ export enum NotificationType {
   SCHEDULE_APPROVED = 'schedule_approved',
   SCHEDULE_REJECTED = 'schedule_rejected',
   SCHEDULE_STATUS_UPDATED = 'schedule_status_updated',
-  MESSENGER_MESSAGE_RECEIVED = 'messenger_message_received'
+  MESSENGER_MESSAGE_RECEIVED = 'messenger_message_received',
+  SHIFT_REGISTRATION_REMINDER = 'shift_registration_reminder',
+  MANUAL_NOTIFICATION = 'manual_notification'
 }
 
 export enum MembershipTier {

@@ -50,8 +50,17 @@ import { roomMusicServices } from '~/services/roomMusic.service'
 import { getMediaUrls } from '~/services/video.service'
 import { wrapRequestHandler } from '~/utils/handlers'
 import musicCategoryRouter from './musicCategory.routes'
+import { createEventDisplayRouter } from './eventDisplay.routes'
+import { createEventSongsRouter } from './eventSongs.routes'
+import { RoomDeviceAuthorizationFoundation } from '~/services/roomDeviceAuthorization.foundation'
 
 const roomMusicRouter = Router()
+
+// Event media always requires a room-bound device proof, even when the general feature flag is off.
+const eventAuth = new RoomDeviceAuthorizationFoundation(databaseService.roomDeviceAuthorizationStore)
+roomMusicRouter.use(createEventDisplayRouter(databaseService.roomDeviceAuthorizationStore, async (room, proof) =>
+  await eventAuth.verify(room, 'video', proof) || await eventAuth.verify(room, 'control', proof), undefined, () => databaseService.eventMedia, () => databaseService.songs))
+roomMusicRouter.use(createEventSongsRouter(() => databaseService.songs))
 
 // Applied only when Express matches an actual :roomId route, not global routes.
 roomMusicRouter.param('roomId', createRoomHttpAuthorization(databaseService.roomDeviceAuthorizationStore))

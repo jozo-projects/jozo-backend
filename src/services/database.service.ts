@@ -179,13 +179,25 @@ export class DatabaseService {
     // Finalized revenue cannot safely run without its exact integrity indexes.
     // This is deliberately outside the legacy best-effort setup above.
     await ensureRevenueLedgerIndexes(this.#db.collection<RevenueTransaction>('revenue_transactions'))
+    await this.#db.collection('auth_sessions').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 })
+    // Bound retention, including orphaned writes: bookings can start up to 30 days out.
+    await this.#db.collection('event_media').createIndex({ createdAt: 1 }, { expireAfterSeconds: 60 * 24 * 60 * 60 })
     await initializeDeviceAuthorizationConfig(this.roomDeviceAuthorizationStore)
   }
 
-  /**
-   * Run related Mongo writes atomically on replica set / mongos.
-   * Local standalone Mongo cannot start transactions; those writes then run sequentially.
-   */
+  /** Require a real Mongo transaction; never retry work without a session. */
+  async withRequiredTransaction<T>(work: (session: ClientSession) => Promise<T>): Promise<T> {
+    const session = this.#client.startSession()
+    try {
+      let result!: T
+      await session.withTransaction(async () => { result = await work(session) })
+      return result
+    } finally {
+      await session.endSession()
+    }
+  }
+
+  /** Runs related writes atomically when supported, with a standalone fallback. */
   async withTransaction<T>(work: (session: ClientSession) => Promise<T>): Promise<T> {
     if (this.#transactionSupport === 'unsupported') {
       return work(undefined as unknown as ClientSession)
@@ -214,6 +226,33 @@ export class DatabaseService {
     return this.#db.collection<{ _id: string; monthStartDay: number; businessStart: string; businessEnd: string }>('revenue_settings')
   }
 
+  get shiftReminderStore(): Pick<Db, 'collection'> {
+    const allowed = new Set(['auth_sessions', 'shift_push_quotas', 'shift_reminder_push_subscriptions', 'shift_reminder_config', 'shift_reminder_overrides', 'employee_schedules'])
+    const collection = ((name: string) => {
+      if (!allowed.has(name)) throw new Error('PROTECTED_COLLECTION')
+      return this.#db.collection(name)
+    }) as Db['collection']
+    return { collection }
+  }
+
+  get shiftReminderSchedulerStore(): Pick<Db, 'collection'> {
+    const allowed = new Set(['auth_sessions', 'shift_push_quotas', 'shift_reminder_push_subscriptions', 'shift_reminder_config', 'shift_reminder_overrides', 'employee_schedules', 'shift_reminder_claims', 'users', 'manual_notification_receipts', 'notifications'])
+    const collection = ((name: string) => {
+      if (!allowed.has(name)) throw new Error('PROTECTED_COLLECTION')
+      return this.#db.collection(name)
+    }) as Db['collection']
+    return { collection }
+  }
+
+  get operationalPushStore(): Pick<Db, 'collection'> {
+    const allowed = new Set(['auth_sessions', 'shift_reminder_push_subscriptions', 'employee_schedules', 'users', 'operational_push_claims'])
+    const collection = ((name: string) => {
+      if (!allowed.has(name)) throw new Error('PROTECTED_COLLECTION')
+      return this.#db.collection(name)
+    }) as Db['collection']
+    return { collection }
+  }
+
   get roomDeviceAuthorizationStore(): Pick<Db, 'collection'> {
     const allowed = new Set(['rooms', 'room_device_authorization_foundation', 'room_device_authorization_foundation_requests', 'room_device_authorization_config', 'tv_release_config', 'online_game_booking_config', 'game_capacity_locks', 'room_schedules'])
     const collection = ((name: string) => {
@@ -221,6 +260,14 @@ export class DatabaseService {
       return this.#db.collection(name)
     }) as Db['collection']
     return { collection }
+  }
+
+  get eventMedia() {
+    return this.#db.collection('event_media')
+  }
+
+  get bookingOwnerCredentials() {
+    return this.#db.collection('booking_owner_credentials')
   }
 
   get users(): Collection<User> {

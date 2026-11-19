@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from 'express'
-import { UserRole } from '~/constants/enum'
+import { TokenType, UserRole } from '~/constants/enum'
 import { HTTP_STATUS_CODE } from '~/constants/httpStatus'
 import { AUTH_MESSAGES } from '~/constants/messages'
 import { ErrorWithStatus } from '~/models/Error'
@@ -23,6 +23,11 @@ export const protect = (roles: UserRole[]) => async (req: Request, res: Response
 
   try {
     const decoded = await verifyToken(token)
+    // Registration historically issued untyped JWTs; preserve those until an
+    // explicit migration, but never accept a typed refresh/other token here.
+    if (decoded.token_type !== undefined && decoded.token_type !== TokenType.AccessToken) {
+      throw new Error('Invalid token type')
+    }
 
     req.decoded_authorization = decoded
 

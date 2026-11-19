@@ -30,6 +30,7 @@ import fnbOrderRouter from '~/routes/fnbOrder.routes'
 import retailSaleRouter from '~/routes/retailSale.routes'
 import holidayRouter from '~/routes/holiday.routes'
 import revenueSettingsRouter from '~/routes/revenueSettings.routes'
+import shiftReminderRouter from '~/routes/shiftReminder.routes'
 import notificationRouter from '~/routes/notification.routes'
 import onlineBookingRouter from '~/routes/onlineBooking.routes'
 import priceRouter from '~/routes/price.routes'
@@ -51,6 +52,9 @@ import messengerMessagesRouter from '~/routes/messengerMessages.routes'
 import { finishSchedulerInADay } from '~/jobs/bookingScheduler'
 import { startSongPruneScheduler } from '~/jobs/songPruneScheduler'
 import { startSupportRequestScheduler } from '~/jobs/supportRequestScheduler'
+import { startShiftReminderScheduler } from '~/jobs/shiftReminderScheduler'
+import { registerOperationalPush } from '~/services/operationalPush'
+import { roomMusicEventEmitter } from '~/services/roomMusic.service'
 
 // Thiết lập timezone cho dayjs
 dayjs.extend(utc)
@@ -174,6 +178,7 @@ app.use('/bookings', onlineBookingRouter) // Online booking routes - phải đ�
 // app.use('/bookings', bookingRouter)
 app.use('/holidays', holidayRouter)
 app.use('/revenue-settings', revenueSettingsRouter)
+app.use('/shift-reminders', shiftReminderRouter)
 app.use('/recruitments', recruitmentRouter)
 app.use('/client/fnb', clientFnbRouter)
 app.use('/client/coffee-sessions', clientCoffeeSessionRouter)
@@ -210,10 +215,12 @@ app.use(defaultErrorHandler)
 void databaseService
   .connect()
   .then(() => {
+    registerOperationalPush(roomMusicEventEmitter, databaseService.operationalPushStore)
     serverService.start()
     finishSchedulerInADay()
     startSongPruneScheduler()
     startSupportRequestScheduler()
+    startShiftReminderScheduler()
     app.listen(port, () => console.log(`Server is running at http://localhost:${port}`))
   })
   .catch((error) => {

@@ -22,9 +22,14 @@ import {
   updateScheduleValidator
 } from '~/middlewares/roomSchedule.middleware'
 import { wrapRequestHandler } from '~/utils/handlers'
+import { roomScheduleService } from '~/services/roomSchedule.service'
 
 const roomScheduleRouter = Router()
 const photoUpload = multer({ storage: multer.memoryStorage(), limits: { files: 1, fileSize: 10 * 1024 * 1024 } })
+roomScheduleRouter.post('/:id/relocate', protect([UserRole.Admin, UserRole.Staff]), wrapRequestHandler(async (req, res) => {
+  const result = await roomScheduleService.relocateTimeline(req.params.id, req.body || {})
+  res.json({ message: 'Đã chuyển lịch phòng.', result })
+}))
 roomScheduleRouter.get('/cancellations', protect([UserRole.Admin]), wrapRequestHandler(getCancellations))
 roomScheduleRouter.get('/detail/:id', protect([UserRole.Admin, UserRole.Staff]), wrapRequestHandler(getScheduleById))
 

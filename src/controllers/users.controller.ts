@@ -11,7 +11,7 @@ import {
 } from '~/models/requests/User.requests'
 import { usersServices } from '~/services/users.services'
 import { hashPassword } from '~/utils/crypto'
-import { signToken } from '~/utils/jwt'
+import { revokeAuthSession } from '~/services/authSession.service'
 import databaseService from '~/services/database.service'
 import { upsertAccountFromUser } from '~/services/account-projection.service'
 import { IUser } from '~/models/schemas/User.schema'
@@ -84,24 +84,12 @@ export const registerController = async (
     const insertResult = await databaseService.users.insertOne(userDocument)
     await upsertAccountFromUser({ ...userDocument, _id: insertResult.insertedId })
 
-    // Create a payload for the JWT tokens; adjust the payload properties as needed
-    const payload = {
-      user_id: insertResult.insertedId.toString(),
-      role
-      // You can add additional fields if needed (e.g., name, email)
-    }
-
-    // Generate JWT tokens (access and refresh tokens)
-    const accessTokenOptions = { expiresIn: process.env.ACCESS_TOKEN_EXPIRES_IN } // e.g., 15 minutes for the access token
-    const refreshTokenOptions = { expiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN } // e.g., 7 days for the refresh token
-    const accessToken: any = await signToken({ payload, options: accessTokenOptions })
-    const refreshToken: any = await signToken({ payload, options: refreshTokenOptions })
+    const tokens = await usersServices.login(insertResult.insertedId.toString())
 
     return res.status(HTTP_STATUS_CODE.CREATED).json({
       message: USER_MESSAGES.REGISTER_SUCCESS,
       result: {
-        access_token: accessToken,
-        refresh_token: refreshToken
+        ...tokens
       }
     })
   } catch (error) {
@@ -151,9 +139,10 @@ export const logoutController = async (
   next: import('express').NextFunction
 ) => {
   try {
-    // Nếu bạn lưu refresh_token trong DB, hãy xóa nó ở đây
-    // const { refresh_token } = req.body
-    // await databaseService.refreshTokens.deleteOne({ token: refresh_token })
+    const identity = req.decoded_authorization
+    if (identity?.session_id && !(await revokeAuthSession(identity.session_id, identity.user_id))) {
+      throw new ErrorWithStatus({ message: 'Unauthorized', status: HTTP_STATUS_CODE.UNAUTHORIZED })
+    }
 
     return res.json({
       message: USER_MESSAGES.LOGOUT_SUCCESS

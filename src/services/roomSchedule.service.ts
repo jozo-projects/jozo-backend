@@ -1,6 +1,10 @@
 import { ObjectId, WithId } from 'mongodb'
 import { assertGameCapacity } from './gameCapacity'
 import { withGameCapacityLock } from './gameCapacityLock'
+import { planTimelineRelocation } from './timelineRelocation'
+import { getGameCapacity } from './gameCapacity'
+import { consumesMachineCapacity } from '~/utils/machineOccupancy'
+import { hasMachineCapacity } from '~/utils/machineCapacity'
 import { resolveBookingActivity } from '~/utils/bookingActivity'
 // import { IRoomScheduleRequestBody, IRoomScheduleRequestQuery } from '~/models/requests/RoomSchedule.request'
 import dayjs from 'dayjs'
@@ -40,6 +44,64 @@ type ClientBooking = {
  * Cung cấp các hàm xử lý nghiệp vụ cho event lịch phòng.
  */
 class RoomScheduleService {
+  async relocateTimeline(id: string, body: { targetId?: string; roomId?: string; startTime?: string; expectedRoomId: string; expectedStartTime: string; targetExpectedRoomId?: string; targetExpectedStartTime?: string }) {
+    const bad = () => { throw new ErrorWithStatus({ message: 'Lịch đã thay đổi hoặc không thể di chuyển. Vui lòng tải lại.', status: 409 }) }
+    if (!ObjectId.isValid(id) || !ObjectId.isValid(body.expectedRoomId) || !Number.isFinite(Date.parse(body.expectedStartTime)) ||
+      (body.targetId ? !ObjectId.isValid(body.targetId) || !body.targetExpectedRoomId || !ObjectId.isValid(body.targetExpectedRoomId) || !body.targetExpectedStartTime || !Number.isFinite(Date.parse(body.targetExpectedStartTime)) : !body.roomId || !ObjectId.isValid(body.roomId))) bad()
+    const changed = await withGameCapacityLock(databaseService.roomDeviceAuthorizationStore, async () => {
+      const capacity = await getGameCapacity(databaseService.roomDeviceAuthorizationStore)
+      return databaseService.withRequiredTransaction(async session => {
+        const source = await databaseService.roomSchedule.findOne({ _id: new ObjectId(id) }, { session })
+        const target = body.targetId ? await databaseService.roomSchedule.findOne({ _id: new ObjectId(body.targetId) }, { session }) : null
+        if (!source || !source.roomId.equals(new ObjectId(body.expectedRoomId)) || source.startTime.getTime() !== Date.parse(body.expectedStartTime) || (body.targetId && (!target || !target.roomId.equals(new ObjectId(body.targetExpectedRoomId!)) || target.startTime.getTime() !== Date.parse(body.targetExpectedStartTime!)))) return bad()
+        const planned = planTimelineRelocation(source, target ? { target } : { roomId: new ObjectId(body.roomId!), startTime: source.startTime }, [])
+        if (planned.some((s, i) => getDateOfUseFromDate(s.startTime) !== getDateOfUseFromDate((i ? target! : source).startTime))) return bad()
+        const rooms = await databaseService.rooms.find({ _id: { $in: planned.map(s => s.roomId) } }, { session }).toArray()
+        if (planned.some(s => !rooms.some(r => r._id.equals(s.roomId) && r.status !== RoomStatus.Maintenance))) return bad()
+        const all = await databaseService.roomSchedule.find({ status: { $nin: [RoomScheduleStatus.Cancelled, RoomScheduleStatus.Finished] } }, { session }).toArray()
+        planTimelineRelocation(source, target ? { target } : { roomId: planned[0].roomId, startTime: planned[0].startTime }, all)
+        const remaining = all.filter(s => !planned.some(p => p._id?.equals(s._id)))
+        for (const item of planned) {
+          if (consumesMachineCapacity(item) && !hasMachineCapacity(capacity, { start: item.startTime, end: item.endTime! }, [...remaining, ...planned.filter(p => !p._id?.equals(item._id))].filter(s => ['booked', 'in use'].includes(s.status) && consumesMachineCapacity(s)).map(s => ({ start: s.startTime, end: s.endTime ?? null })))) return bad()
+        }
+        for (const item of planned) {
+          const original = item._id!.equals(source._id) ? source : target!
+          const room = rooms.find(r => r._id.equals(item.roomId))!
+          const result = await databaseService.roomSchedule.updateOne({ _id: item._id, status: RoomScheduleStatus.Booked, roomId: original.roomId, startTime: original.startTime, endTime: original.endTime }, { $set: { roomId: item.roomId, startTime: item.startTime, endTime: item.endTime, updatedAt: new Date(), actualRoomType: room.roomType as RoomType }, ...(item.roomId.equals(original.roomId) ? {} : { $push: { roomChangeLogs: { fromRoomId: original.roomId, toRoomId: item.roomId, changedAt: new Date(), changedBy: 'timeline' } } }) }, { session })
+          if (result.matchedCount !== 1) return bad()
+        }
+        // A customer-origin schedule may be standalone (online booking) or linked to
+        // a legacy booking. Synchronize every linked record, including legacy
+        // schedules whose source was not set, in the same transaction.
+        const ids = planned.map(item => item._id!)
+        const linked = await databaseService.bookings.find({ room_schedules: { $in: [...ids.map(id => id.toHexString()), ...ids] as any } }, { session }).toArray()
+        const time = (date: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date)
+        const slot = (item: RoomSchedule) => `${time(item.startTime)}-${time(item.endTime!)}`
+        for (const booking of linked) {
+          if (!['confirmed', 'pending'].includes(booking.status) || !Array.isArray(booking.time_slots) || !Array.isArray(booking.room_schedules)) return bad()
+          const slots = [...booking.time_slots]
+          const used = new Set<number>()
+          for (const item of planned) {
+            if (!booking.room_schedules.some(id => String(id) === item._id!.toHexString())) continue
+            const original = item._id!.equals(source._id) ? source : target!
+            if (!original.endTime || booking.booking_date !== getDateOfUseFromDate(original.startTime)) return bad()
+            const matches = booking.time_slots.map((value, index) => value === slot(original) ? index : -1).filter(index => index >= 0 && !used.has(index))
+            if (matches.length !== 1) return bad()
+            used.add(matches[0])
+            slots[matches[0]] = slot(item)
+          }
+          const result = await databaseService.bookings.updateOne({ _id: booking._id, status: booking.status, booking_date: booking.booking_date, room_schedules: booking.room_schedules, time_slots: booking.time_slots }, { $set: { time_slots: slots } }, { session })
+          if (result.matchedCount !== 1) return bad()
+        }
+        return planned
+      }).catch(error => {
+        if (error?.code === 20 && /Transaction numbers are only allowed/.test(String(error.message))) throw new ErrorWithStatus({ message: 'Máy chủ chưa hỗ trợ transaction; không thể chuyển lịch.', status: 409 })
+        throw error
+      })
+    })
+    for (const item of changed) await this.notifyScheduleChanged('updated', item).catch(error => console.error('Timeline notification failed', error))
+    return changed
+  }
   async getCancellations(start: Date, end: Date, page: number, limit: number) {
     const range = { status: RoomScheduleStatus.Cancelled, cancelledAt: { $gte: start, $lt: end } }
     const [report, unknownTimestampCount] = await Promise.all([
@@ -459,6 +521,14 @@ class RoomScheduleService {
       }
     }
 
+    // Time-only edits and reactivation can also create a room collision. This
+    // runs under the same lock as creators and timeline relocation.
+    const targetStatus = schedule.status ?? currentSchedule.status
+    if (!schedule.newRoomId && ![RoomScheduleStatus.Cancelled, RoomScheduleStatus.Finished].includes(targetStatus) &&
+      (schedule.startTime !== undefined || schedule.endTime !== undefined || schedule.status !== undefined)) {
+      await this.ensureNoOverlap(currentSchedule.roomId, targetStartTime, targetEndTime, currentSchedule._id)
+    }
+
     if (schedule.startTime) {
       updateData.startTime = targetStartTime
     }
@@ -762,6 +832,16 @@ class RoomScheduleService {
 
       const timeZone = 'Asia/Ho_Chi_Minh'
 
+      // Check all slots before inserting any, under the shared creator lock.
+      const intervals = booking.time_slots.map((slot) => this.parseTimeSlotWithOvernight(booking.booking_date, slot, timeZone))
+      for (let i = 0; i < intervals.length; i++) {
+        const { startTime, endTime } = intervals[i]
+        await this.ensureNoOverlap(room._id, startTime, endTime)
+        if (intervals.slice(0, i).some((other) => other.startTime < endTime && startTime < other.endTime)) {
+          throw new ErrorWithStatus({ message: 'Booking time slots overlap.', status: HTTP_STATUS_CODE.CONFLICT })
+        }
+      }
+
       // Tạo room schedules cho từng time slot (hỗ trợ qua đêm, vd: 23:00-01:00)
       for (const timeSlot of booking.time_slots) {
         const { startTime, endTime } = this.parseTimeSlotWithOvernight(booking.booking_date, timeSlot, timeZone)
@@ -1005,7 +1085,7 @@ class RoomScheduleService {
   async hidePhotoDisplayByRoom(roomIndex: string) {
     const room = await databaseService.rooms.findOne({ roomId: Number(roomIndex) })
     if (!room) throw new ErrorWithStatus({ message: 'Room not found', status: HTTP_STATUS_CODE.NOT_FOUND })
-    const schedule = await databaseService.roomSchedule.findOne({ roomId: room._id, status: { $in: [RoomScheduleStatus.Booked, RoomScheduleStatus.InUse] }, photos: { $exists: true, $ne: [] }, photoDisplayState: { $ne: 'deleted' } }, { sort: { startTime: -1 } })
+    const schedule = await databaseService.roomSchedule.findOne({ roomId: room._id, status: { $in: [RoomScheduleStatus.Booked, RoomScheduleStatus.InUse] }, $or: [{ photos: { $exists: true, $ne: [] } }, { 'eventMedia.photoIds.0': { $exists: true } }], photoDisplayState: { $ne: 'deleted' } }, { sort: { startTime: -1 } })
     if (!schedule?._id) return { hidden: false, reason: 'no_active_photo_schedule' }
     await this.setPhotoDisplayState(schedule._id.toString(), 'hidden')
     return { hidden: true, scheduleId: schedule._id.toString() }
@@ -1042,8 +1122,11 @@ class RoomScheduleService {
   async deleteSchedulePhotos(id: string) {
     const schedule = await databaseService.roomSchedule.findOne({ _id: new ObjectId(id) })
     if (!schedule) return false
+    // Revoke access first. If physical deletion fails, the endpoint can be retried.
+    await databaseService.roomSchedule.updateOne({ _id: new ObjectId(id) }, { $set: { photoDisplayState: 'deleted', photoDisplayUpdatedAt: new Date(), ...(schedule.eventMedia ? { 'eventMedia.photoIds': [] } : {}) } })
+    await databaseService.eventMedia.deleteOne({ _id: new ObjectId(id) })
     await Promise.all((schedule.photos ?? []).map((photo) => deleteImageFromCloudinary(photo.publicId)))
-    await databaseService.roomSchedule.updateOne({ _id: new ObjectId(id) }, { $set: { photos: [], photoDisplayState: 'deleted', photoDisplayUpdatedAt: new Date() } })
+    await databaseService.roomSchedule.updateOne({ _id: new ObjectId(id) }, { $set: { photos: [] } })
     const room = await databaseService.rooms.findOne({ _id: schedule.roomId })
     const roomId = room?.roomId != null ? String(room.roomId) : schedule.roomId.toString()
     roomEventEmitter.emit('photo_display_deleted', { roomId, scheduleId: id, state: 'deleted', photos: [] })

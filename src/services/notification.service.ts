@@ -50,10 +50,16 @@ class NotificationService {
     const createdNotification = { ...notification, _id: result.insertedId }
 
     // Emit event để socket handler có thể gửi realtime notification
-    notificationEventEmitter.emit('notification_created', {
-      userId: userId.toString(),
-      notification: createdNotification
-    })
+    try {
+      notificationEventEmitter.emit('notification_created', {
+        userId: userId.toString(),
+        notification: createdNotification
+      })
+    } catch {
+      // The database insert already succeeded; a socket listener cannot undo it.
+      // Clients can recover by refreshing their notification list.
+      console.error('Notification realtime emission failed after persistence')
+    }
 
     return createdNotification
   }

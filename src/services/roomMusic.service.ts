@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { EventEmitter } from 'events'
+import { randomUUID } from 'crypto'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
 import timezone from 'dayjs/plugin/timezone'
@@ -561,6 +562,7 @@ class RoomMusicServices {
         orderData.itemDeltas ?? orderData.items.map((item) => ({ itemId: item.itemId, delta: item.quantity }))
 
       const notification = {
+        operationalEventId: randomUUID(),
         message: `Đơn hàng mới từ phòng ${roomId}`,
         timestamp: Number(notificationId),
         notificationId,

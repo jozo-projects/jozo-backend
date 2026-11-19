@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response } from 'express'
 import { checkSchema } from 'express-validator'
 import { ObjectId } from 'mongodb'
-import { UserRole } from '~/constants/enum'
+import { TokenType, UserRole } from '~/constants/enum'
 import { HTTP_STATUS_CODE } from '~/constants/httpStatus'
 import { AUTH_MESSAGES, USER_MESSAGES } from '~/constants/messages'
 import { ErrorWithStatus } from '~/models/Error'
@@ -257,33 +257,18 @@ export const registerValidator = validate(
   )
 )
 
-export const accessTokenValidator = validate(
-  checkSchema(
-    {
-      authorization: {
-        custom: {
-          options: async (value: string, { req }) => {
-            const access_token = value?.split(' ')[1]
-
-            if (!access_token) {
-              throw new ErrorWithStatus({
-                message: AUTH_MESSAGES.ACCESS_TOKEN_NOT_EMPTY,
-                status: HTTP_STATUS_CODE.UNAUTHORIZED
-              })
-            }
-
-            const decoded_authorization = await verifyToken(access_token)
-
-            req.decoded_authorization = decoded_authorization
-
-            return true
-          }
-        }
-      }
-    },
-    ['headers', 'body']
-  )
-)
+export const accessTokenValidator = async (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const match = /^Bearer ([^\s]+)$/.exec(req.get('Authorization') || '')
+    if (!match) throw new Error('Missing token')
+    const decoded = await verifyToken(match[1])
+    if (decoded.token_type !== undefined && decoded.token_type !== TokenType.AccessToken) throw new Error('Invalid token type')
+    req.decoded_authorization = decoded
+    next()
+  } catch {
+    next(new ErrorWithStatus({ message: AUTH_MESSAGES.ACCESS_TOKEN_NOT_EMPTY, status: HTTP_STATUS_CODE.UNAUTHORIZED }))
+  }
+}
 
 export const requireAdmin = async (req: Request, res: Response, next: NextFunction) => {
   try {
