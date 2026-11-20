@@ -11,6 +11,7 @@ import { TokenType, UserRole } from '~/constants/enum'
 import { createShiftReminderRouter } from './shiftReminder.routes'
 import { runShiftReminderTick } from '~/jobs/shiftReminderScheduler'
 import { pushAgent } from '~/services/shiftReminderPush'
+import { initializePushIdentity } from '~/services/vapidIdentity'
 
 jest.mock('~/services/redis.service', () => ({ __esModule: true, default: {} }))
 jest.mock('web-push', () => ({ sendNotification: jest.fn() }))
@@ -44,6 +45,7 @@ test('production router readiness, possession, scheduler and revoked session', a
     process.env.WEB_PUSH_VAPID_PUBLIC_KEY = ec.getPublicKey().toString('base64url')
     process.env.WEB_PUSH_VAPID_PRIVATE_KEY = ec.getPrivateKey().toString('base64url')
     process.env.WEB_PUSH_VAPID_SUBJECT = 'mailto:test@example.com'
+    await initializePushIdentity(service.shiftReminderStore)
     const status = await request(app).get('/shift-reminders/me/push').set('Authorization', auth).expect(200)
     expect(status.body).toEqual({ configured: true, publicKey: process.env.WEB_PUSH_VAPID_PUBLIC_KEY })
     const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/production-test', keys: { p256dh: ec.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') } }
@@ -54,6 +56,7 @@ test('production router readiness, possession, scheduler and revoked session', a
     expect(payload.type).toBe('shift-push-possession-v1')
     expect(JSON.stringify(challenge.body)).not.toContain(payload.nonce)
     expect(send.mock.calls[0][2].agent).toBe(pushAgent)
+    expect(send.mock.calls[0][2].vapidDetails.publicKey).toBe(status.body.publicKey)
     const confirm = { endpoint: subscription.endpoint, proof, requestId, nonce: payload.nonce }
     await request(app).post('/shift-reminders/me/push/confirm').set('Authorization', auth).send(confirm).expect(204)
     await request(app).post('/shift-reminders/me/push/confirm').set('Authorization', auth).send(confirm).expect(409)
@@ -65,6 +68,7 @@ test('production router readiness, possession, scheduler and revoked session', a
     expect(send).toHaveBeenCalledTimes(2)
     expect(JSON.parse(send.mock.calls[1][1])).toEqual({ type: 'shift-reminder-v1' })
     expect(send.mock.calls[1][2].agent).toBe(pushAgent)
+    expect(send.mock.calls[1][2].vapidDetails.publicKey).toBe(status.body.publicKey)
     send.mockRejectedValueOnce(new Error('provider unavailable'))
     await runShiftReminderTick(service.shiftReminderSchedulerStore, notify, new Date('2026-11-15T13:30:20Z'))
     expect(notify).toHaveBeenCalledTimes(2)

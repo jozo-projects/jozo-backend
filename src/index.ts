@@ -54,6 +54,7 @@ import { startSongPruneScheduler } from '~/jobs/songPruneScheduler'
 import { startSupportRequestScheduler } from '~/jobs/supportRequestScheduler'
 import { startShiftReminderScheduler } from '~/jobs/shiftReminderScheduler'
 import { registerOperationalPush } from '~/services/operationalPush'
+import { initializePushIdentityForStartup } from '~/services/vapidIdentity'
 import { roomMusicEventEmitter } from '~/services/roomMusic.service'
 
 // Thiết lập timezone cho dayjs
@@ -214,7 +215,8 @@ app.use(defaultErrorHandler)
 // startBookingScheduler()
 void databaseService
   .connect()
-  .then(() => {
+  .then(async () => {
+    await initializePushIdentityForStartup(databaseService.shiftReminderStore)
     registerOperationalPush(roomMusicEventEmitter, databaseService.operationalPushStore)
     serverService.start()
     finishSchedulerInADay()

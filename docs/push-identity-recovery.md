@@ -1,0 +1,10 @@
+# Web Push identity recovery
+
+If startup logs `Push identity initialization failed`, the backend continues, but Push is disabled in that process until a restart. Other backend functions continue. The log deliberately omits the underlying exception and credentials.
+
+1. Investigate database reachability and permissions, majority read/write availability, and VAPID configuration through the operator's secure channels. Do not paste identity records, environment values, connection strings, or exception details into logs or tickets.
+2. Preserve the `web_push_identity` record and existing subscriptions. Never delete the identity record or subscription collection merely to force startup, and do not generate replacement keys as a troubleshooting step. If the record is missing or corrupt, securely recover the **original matching key pair** from an authorized backup or previously configured secrets; resolve any mismatch between the stored identity and configured legacy keys. Take a protected backup and verify the intended database before any authorized repair.
+3. After the underlying issue is corrected, restart the affected backend process and check the authenticated Push status and delivery using an authorized test account. In a multi-instance deployment, recover and restart each affected instance; the disabled state is process-local. A transient database problem after successful startup can cause Push requests to fail closed without restarting.
+4. If the original key pair cannot be recovered, stop and plan a separately authorized rotation. Existing browser subscriptions tied to the old key will need to be re-enrolled; coordinate users and all backend instances and protect the replacement identity. Do not automatically rotate or delete subscriptions to bypass the missing-identity guard.
+
+The default subject `https://jozo.com.vn` is the Jozo website named in this repository (receipts and allowed origins), not an asserted email contact. Operators can explicitly set `WEB_PUSH_VAPID_SUBJECT` to an appropriate controlled HTTPS URL or mailto contact before initial identity creation.

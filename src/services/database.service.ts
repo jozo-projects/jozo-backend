@@ -227,7 +227,7 @@ export class DatabaseService {
   }
 
   get shiftReminderStore(): Pick<Db, 'collection'> {
-    const allowed = new Set(['auth_sessions', 'shift_push_quotas', 'shift_reminder_push_subscriptions', 'shift_reminder_config', 'shift_reminder_overrides', 'employee_schedules'])
+    const allowed = new Set(['web_push_identity', 'auth_sessions', 'shift_push_quotas', 'shift_reminder_push_subscriptions', 'shift_reminder_config', 'shift_reminder_overrides', 'employee_schedules'])
     const collection = ((name: string) => {
       if (!allowed.has(name)) throw new Error('PROTECTED_COLLECTION')
       return this.#db.collection(name)
@@ -236,7 +236,7 @@ export class DatabaseService {
   }
 
   get shiftReminderSchedulerStore(): Pick<Db, 'collection'> {
-    const allowed = new Set(['auth_sessions', 'shift_push_quotas', 'shift_reminder_push_subscriptions', 'shift_reminder_config', 'shift_reminder_overrides', 'employee_schedules', 'shift_reminder_claims', 'users', 'manual_notification_receipts', 'notifications'])
+    const allowed = new Set(['web_push_identity', 'auth_sessions', 'shift_push_quotas', 'shift_reminder_push_subscriptions', 'shift_reminder_config', 'shift_reminder_overrides', 'employee_schedules', 'shift_reminder_claims', 'users', 'manual_notification_receipts', 'notifications'])
     const collection = ((name: string) => {
       if (!allowed.has(name)) throw new Error('PROTECTED_COLLECTION')
       return this.#db.collection(name)
@@ -245,7 +245,7 @@ export class DatabaseService {
   }
 
   get operationalPushStore(): Pick<Db, 'collection'> {
-    const allowed = new Set(['auth_sessions', 'shift_reminder_push_subscriptions', 'employee_schedules', 'users', 'operational_push_claims'])
+    const allowed = new Set(['web_push_identity', 'auth_sessions', 'shift_reminder_push_subscriptions', 'employee_schedules', 'users', 'operational_push_claims'])
     const collection = ((name: string) => {
       if (!allowed.has(name)) throw new Error('PROTECTED_COLLECTION')
       return this.#db.collection(name)
@@ -469,7 +469,7 @@ export class DatabaseService {
 
   // Cho phép lấy collection bất kỳ, except the protected finalized ledger.
   public getCollection<T extends Document>(name: string): Collection<T> {
-    if (name === 'revenue_transactions') throw new Error('PROTECTED_COLLECTION:revenue_transactions')
+    if (name === 'revenue_transactions' || name === 'web_push_identity') throw new Error('PROTECTED_COLLECTION:' + name)
     return this.#db.collection<T>(name)
   }
 }

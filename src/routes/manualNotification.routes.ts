@@ -5,7 +5,8 @@ import { NotificationType, UserRole } from '~/constants/enum'
 import { requireAdminAccessToken } from './roomDeviceAuthorization.routes'
 import databaseService from '~/services/database.service'
 import notificationService, { notificationEventEmitter } from '~/services/notification.service'
-import { getPushConfig, sendVerifiedShiftPush, transport } from '~/services/shiftReminderPush'
+import { sendVerifiedShiftPush, transport } from '~/services/shiftReminderPush'
+import { readPushIdentity } from '~/services/vapidIdentity'
 
 type PushResult = 'accepted' | 'unavailable' | 'failed'
 type Create = typeof notificationService.createNotification
@@ -20,7 +21,7 @@ export function createManualNotificationRouter(
   auth: RequestHandler = requireAdminAccessToken,
   _create: Create = notificationService.createNotification.bind(notificationService),
   push: (id: string) => Promise<PushResult> = async id => {
-    const sender = transport(), config = getPushConfig()
+    const sender = transport(), config = await readPushIdentity(db)
     return sender && config ? sendVerifiedShiftPush(db, id, sender, config, 'manual-notification-v1') : 'unavailable'
   }
 ) {

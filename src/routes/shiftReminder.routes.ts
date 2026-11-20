@@ -1,5 +1,6 @@
 import { createShiftPushRouter } from './shiftPush.routes'
-import { bindPush, exactKeys as pushExactKeys, PUSH_COLLECTION, PushRecord, proofHash, pushStatus, validEndpoint, validProof, validSubscription } from '~/services/shiftReminderPush'
+import { readPushIdentity } from '~/services/vapidIdentity'
+import { bindPush, exactKeys as pushExactKeys, PUSH_COLLECTION, PushRecord, proofHash, transport, validEndpoint, validProof, validSubscription } from '~/services/shiftReminderPush'
 import { RequestHandler, Router } from 'express'
 import { Db, ObjectId } from 'mongodb'
 import dayjs from 'dayjs'
@@ -69,7 +70,12 @@ export function createShiftReminderRouter(db: Pick<Db, 'collection'>, adminAuth:
     } catch { return res.status(503).json({ error: 'PROGRESS_UNAVAILABLE' }) }
   })
   router.use(createShiftPushRouter(db))
-  router.get('/me/push', requireManagementAccessToken, requirePushSession, (_req, res) => res.json(pushStatus()))
+  router.get('/me/push', requireManagementAccessToken, requirePushSession, async (_req, res) => {
+    try {
+      const config = await readPushIdentity(db)
+      return res.json(config && transport() ? { configured: true, publicKey: config.publicKey } : { configured: false, publicKey: null })
+    } catch { return res.status(503).json({ error: 'PUSH_UNAVAILABLE' }) }
+  })
   router.put('/me/push', requireManagementAccessToken, requirePushSession, async (req, res) => {
     const userId = (req as typeof req & { decoded_authorization?: { user_id: string } }).decoded_authorization?.user_id
     if (Object.keys(req.query).length || !pushExactKeys(req.body, 'proof,subscription') || !validProof(req.body.proof) || !validSubscription(req.body.subscription) || !userId || !/^[a-fA-F0-9]{24}$/.test(userId)) return res.status(400).json({ error: 'INVALID_INPUT' })

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events'
 import { registerOperationalPush } from './operationalPush'
 import * as push from './shiftReminderPush'
+import * as identity from './vapidIdentity'
 
 jest.mock('~/services/roomMusic.service', () => ({ roomMusicEventEmitter: new (require('events').EventEmitter)() }))
 import { roomMusicEventEmitter } from '~/services/roomMusic.service'
@@ -14,7 +15,7 @@ test('persisted support creation dispatches once, status updates and failed inse
   const ids = new Set<string>()
   const db: any = { collection: (name: string) => name === 'operational_push_claims' ? { insertOne: async (doc: any) => { if (ids.has(doc._id)) throw { code: 11000 }; ids.add(doc._id) } } : name === 'users' ? rows([{ _id: admin }]) : rows([]) }
   jest.spyOn(push, 'transport').mockReturnValue({ sendNotification: jest.fn() } as any)
-  jest.spyOn(push, 'getPushConfig').mockReturnValue({} as any)
+  jest.spyOn(identity, 'readPushIdentity').mockResolvedValue({} as any)
   const send = jest.spyOn(push, 'sendVerifiedShiftPush').mockResolvedValue('accepted')
   registerOperationalPush(roomMusicEventEmitter, db)
   registerOperationalPush(roomMusicEventEmitter, db)
@@ -36,7 +37,7 @@ test('room order event is delivered without interpreting it as a new order', asy
   const rows = (docs: any[]) => ({ find: () => ({ limit: () => ({ toArray: async () => docs }) }) })
   const db: any = { collection: (name: string) => name === 'operational_push_claims' ? { insertOne: async () => ({}) } : name === 'users' ? rows([{ _id: admin }]) : rows([]) }
   jest.spyOn(push, 'transport').mockReturnValue({ sendNotification: jest.fn() } as any)
-  jest.spyOn(push, 'getPushConfig').mockReturnValue({} as any)
+  jest.spyOn(identity, 'readPushIdentity').mockResolvedValue({} as any)
   const send = jest.spyOn(push, 'sendVerifiedShiftPush').mockResolvedValue('accepted')
   registerOperationalPush(emitter, db)
   emitter.emit('admin_notification', { type: 'new_order', operationalEventId: 'evt-1', timestamp: Date.now() })

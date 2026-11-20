@@ -3,6 +3,7 @@ import { lookup } from 'dns'
 import { Agent } from 'https'
 import { isIP } from 'net'
 import { Db } from 'mongodb'
+import { readPushIdentity } from './vapidIdentity'
 
 export const PUSH_COLLECTION = 'shift_reminder_push_subscriptions'
 export type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } }
@@ -103,7 +104,8 @@ export async function sendVerifiedShiftPush(db: Pick<Db, 'collection'>, userId: 
   }
   return failed ? 'failed' : accepted ? 'accepted' : 'unavailable'
 }
-export async function sendShiftReminderPush(db: Pick<Db, 'collection'>, userId: string, title: string, body: string, data: unknown, sender = transport(), config = getPushConfig()): Promise<void> {
+export async function sendShiftReminderPush(db: Pick<Db, 'collection'>, userId: string, title: string, body: string, data: unknown, sender = transport(), suppliedConfig?: ReturnType<typeof getPushConfig>): Promise<void> {
+  const config = suppliedConfig === undefined ? await readPushIdentity(db) : suppliedConfig
   if (!sender || !config) return
   await sendVerifiedShiftPush(db, userId, sender, config)
 }

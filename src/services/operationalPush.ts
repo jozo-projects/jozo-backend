@@ -3,6 +3,7 @@ import { EventEmitter } from 'events'
 import { EmployeeScheduleStatus, UserRole } from '~/constants/enum'
 import { getShiftInfo } from '~/constants/shiftDefaults'
 import { getPushConfig, sendVerifiedShiftPush, transport } from './shiftReminderPush'
+import { readPushIdentity } from './vapidIdentity'
 
 const DAY = 86400000
 const VIETNAM = 7 * 3600000
@@ -38,7 +39,8 @@ export function isOperationalShiftActive(shift: any, now: Date): boolean {
   return now.getTime() >= begin && now.getTime() < finish
 }
 
-export async function dispatchOperationalPush(db: Pick<Db, 'collection'>, event: { id: string; at: Date }, send = sendVerifiedShiftPush, sender = transport(), config = getPushConfig()): Promise<void> {
+export async function dispatchOperationalPush(db: Pick<Db, 'collection'>, event: { id: string; at: Date }, send = sendVerifiedShiftPush, sender = transport(), suppliedConfig?: ReturnType<typeof getPushConfig>): Promise<void> {
+  const config = suppliedConfig === undefined ? await readPushIdentity(db) : suppliedConfig
   if (!sender || !config || !event.id || !Number.isFinite(event.at.getTime())) return
   // Insertion under Mongo's built-in unique _id is an atomic, cross-process claim.
   try { await db.collection<any>('operational_push_claims').insertOne({ _id: event.id, createdAt: new Date() }, { writeConcern: { w: 'majority' }, maxTimeMS: 2000 }) }
