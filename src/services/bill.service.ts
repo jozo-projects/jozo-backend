@@ -1155,6 +1155,19 @@ export class BillService {
       timeSlotItems.push(line)
     }
 
+    // Only a staff-confirmed schedule snapshot is eligible, never the quiz result itself.
+    if (schedule.quizGift) {
+      schedule.quizGift.items.forEach((item, index) => timeSlotItems.push({
+        description: `Quà quiz - ${item.name}`,
+        quantity: item.quantity,
+        price: 0,
+        totalPrice: 0,
+        productId: item.menuItemId,
+        sourceLineRef: `quiz:${schedule.quizGift!.attemptId}:${index}`,
+        inventoryTracked: false
+      }))
+    }
+
     // Lấy thông tin promotion: ưu tiên promotionId từ request, fallback từ schedule đã lưu lúc booked
     let activePromotion = undefined
     const effectivePromotionId = promotionId || schedule.promotionId?.toString()
@@ -1322,6 +1335,7 @@ export class BillService {
           }
         : undefined,
       promotionId: activePromotion ? effectivePromotionId : undefined,
+      quizGift: schedule.quizGift,
       gift: scheduleGift
         ? {
             giftId: scheduleGift.giftId,
@@ -2358,6 +2372,7 @@ export class BillService {
           status: HTTP_STATUS_CODE.CONFLICT
         })
       }
+
 
       // 2. Tạo / chuẩn hoá invoiceCode unique (tránh 2 bill cùng phút đụng mã → mất điểm)
       billData.invoiceCode = await this.ensureUniqueInvoiceCode(billData.invoiceCode)

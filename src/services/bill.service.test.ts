@@ -87,6 +87,7 @@ beforeEach(() => {
   jest.mocked(databaseService.bills.findOne).mockResolvedValue(null)
   jest.mocked(databaseService.rewardHistories.findOne).mockResolvedValue(null)
   jest.mocked(databaseService.roomSchedule.findOne).mockResolvedValue(schedule as never)
+
   jest.mocked(databaseService.rooms.findOne).mockResolvedValue({ _id: roomId, roomType: RoomType.Medium } as never)
   jest.mocked(databaseService.users.findOne).mockResolvedValue(null)
   jest.mocked(databaseService.price.findOne).mockResolvedValue({
@@ -112,6 +113,15 @@ beforeEach(() => {
 
 describe('canonical checkout snapshot', () => {
   afterEach(() => jest.restoreAllMocks())
+  it('includes a confirmed quiz gift as a zero-price canonical bill line', async () => {
+    const baseline = await billService.getBill(scheduleId.toString(), end.toISOString(), PaymentMethod.Cash, undefined, start.toISOString())
+    const quizGift = { attemptId: scheduleId.toHexString(), confirmedBy: new ObjectId().toHexString(), confirmedAt: end, items: [{ menuItemId: drinkId.toHexString(), name: 'Coca', quantity: 2 }] }
+    jest.mocked(databaseService.roomSchedule.findOne).mockResolvedValue({ ...schedule, quizGift } as never)
+    const bill = await billService.getBill(scheduleId.toString(), end.toISOString(), PaymentMethod.Cash, undefined, start.toISOString())
+    expect(bill.totalAmount).toBe(baseline.totalAmount)
+    expect(bill.quizGift).toEqual(quizGift)
+    expect(bill.items).toEqual(expect.arrayContaining([expect.objectContaining({ description: 'Quà quiz - Coca', quantity: 2, price: 0, grossAmount: 0, productId: drinkId.toHexString(), sourceLineRef: `quiz:${scheduleId}:0` })]))
+  })
   const birthday = { usageKey: 'member:2026', userId: 'member', year: 2026, appliedAt: end, confirmedBy: 'cashier', discountPercentage: 10, discountAmount: 10000, itemCount: 1, items: [] }
   it('returns a saved birthday bill even when the post-commit points step fails', async () => {
     jest.spyOn(billService, 'getBill').mockResolvedValueOnce({ ...payload(), birthday })

@@ -29,6 +29,7 @@ export interface IBillItem {
 }
 
 export interface IBill {
+  quizGift?: { attemptId: string; confirmedBy?: string; confirmedAt?: Date; items: Array<{ menuItemId: string; name: string; quantity: number }> }
   checkoutFollowUp?: {
     status: 'pending' | 'complete'
     points: 'pending' | 'complete'

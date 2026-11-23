@@ -30,6 +30,7 @@ import fnbOrderRouter from '~/routes/fnbOrder.routes'
 import retailSaleRouter from '~/routes/retailSale.routes'
 import holidayRouter from '~/routes/holiday.routes'
 import revenueSettingsRouter from '~/routes/revenueSettings.routes'
+import quizRouter from '~/routes/quiz.production'
 import shiftReminderRouter from '~/routes/shiftReminder.routes'
 import notificationRouter from '~/routes/notification.routes'
 import onlineBookingRouter from '~/routes/onlineBooking.routes'
@@ -179,6 +180,7 @@ app.use('/bookings', onlineBookingRouter) // Online booking routes - phải đ�
 // app.use('/bookings', bookingRouter)
 app.use('/holidays', holidayRouter)
 app.use('/revenue-settings', revenueSettingsRouter)
+app.use('/quiz', quizRouter)
 app.use('/shift-reminders', shiftReminderRouter)
 app.use('/recruitments', recruitmentRouter)
 app.use('/client/fnb', clientFnbRouter)

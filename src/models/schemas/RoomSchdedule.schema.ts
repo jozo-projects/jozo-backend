@@ -115,6 +115,14 @@ export class RoomSchedule {
   
   // Streak gifts served this session
   streakGifts?: StreakGiftServed[]
+  /** Confirmed quiz reward snapshot; the schedule is the bill's canonical source. */
+  quizGift?: {
+    attemptId: string
+    confirmedBy?: string
+    confirmedAt?: Date
+    items: Array<{ menuItemId: string; name: string; quantity: number }>
+  }
+
 
   // 🆕 Lịch sử đổi phòng
   roomChangeLogs?: RoomChangeLog[]
