@@ -153,7 +153,7 @@ export function createRoomDeviceAuthorizationRouter(
     const proxy = process.env.ROOM_SELECTION_HTTPS_PROXY
     if (!(req.socket as import('tls').TLSSocket).encrypted &&
       !(proxy && req.socket.remoteAddress === proxy && req.get('X-Forwarded-Proto') === 'https') && !isAuthenticatedPinProxy(req) && !isLocalPinHttp(req))
-      throw new ErrorWithStatus({ status: 403, code: 'HTTPS_REQUIRED', message: 'Cần kết nối HTTPS để thiết lập PIN chọn phòng.' })
+      throw new ErrorWithStatus({ status: 403, code: 'HTTPS_REQUIRED', message: 'Không thể xác minh kết nối an toàn. Vui lòng kiểm tra cấu hình HTTPS và proxy.' })
     if (Object.keys(req.query).length || !req.body || typeof req.body !== 'object' || Array.isArray(req.body) ||
       Object.keys(req.body).length !== 1 || typeof req.body.pin !== 'string' || !/^\d{4,6}$/.test(req.body.pin))
       throw new ErrorWithStatus({ status: 400, code: 'INVALID_INPUT', message: 'PIN phải gồm 4–6 chữ số.' })

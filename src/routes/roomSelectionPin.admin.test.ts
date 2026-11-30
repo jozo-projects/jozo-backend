@@ -105,7 +105,7 @@ it('accepts authenticated proxy transport for PIN changes and rejects forged tra
   }
 })
 it('requires trusted HTTPS for PIN changes', async () => {
-  await request(app).put(path).set('Authorization', auth('admin')).send({ pin: '123456' }).expect(403, { code: 'HTTPS_REQUIRED', message: 'Cần kết nối HTTPS để thiết lập PIN chọn phòng.' })
+  await request(app).put(path).set('Authorization', auth('admin')).send({ pin: '123456' }).expect(403, { code: 'HTTPS_REQUIRED', message: 'Không thể xác minh kết nối an toàn. Vui lòng kiểm tra cấu hình HTTPS và proxy.' })
 })
 it('concurrent changes leave one complete PIN and repeated values receive fresh salts', async () => {
   const put = (pin: string) => request(app).put(path).set('X-Forwarded-Proto', 'https').set('Authorization', auth('admin')).send({ pin })
