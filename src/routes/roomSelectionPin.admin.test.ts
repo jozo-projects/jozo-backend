@@ -90,6 +90,20 @@ it('allows only explicitly enabled direct localhost HTTP for PIN changes', async
     if (originalFlag === undefined) delete process.env.ROOM_SELECTION_LOCAL_HTTP; else process.env.ROOM_SELECTION_LOCAL_HTTP = originalFlag
   }
 })
+it('accepts authenticated proxy transport for PIN changes and rejects forged transport', async () => {
+  const previous = process.env.ROOM_SELECTION_HTTPS_PROXY
+  delete process.env.ROOM_SELECTION_HTTPS_PROXY
+  process.env.ROOM_SELECTION_PROXY_SECRET = 'test-only-0123456789abcdef0123456789abcdef'
+  try {
+    const put = (secret: string) => request(app).put(path).set('Authorization', auth('admin'))
+      .set('X-Forwarded-Proto', 'https').set('X-Jozo-Pin-Proxy', secret).send({ pin: '123456' })
+    await put('incorrect').expect(403)
+    await put(process.env.ROOM_SELECTION_PROXY_SECRET).expect(200, { configured: true })
+  } finally {
+    delete process.env.ROOM_SELECTION_PROXY_SECRET
+    process.env.ROOM_SELECTION_HTTPS_PROXY = previous
+  }
+})
 it('requires trusted HTTPS for PIN changes', async () => {
   await request(app).put(path).set('Authorization', auth('admin')).send({ pin: '123456' }).expect(403, { code: 'HTTPS_REQUIRED', message: 'Cần kết nối HTTPS để thiết lập PIN chọn phòng.' })
 })

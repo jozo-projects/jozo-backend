@@ -1,4 +1,4 @@
-import { createHash } from 'crypto'
+import { createHash, timingSafeEqual } from 'crypto'
 import { RequestHandler, Router } from 'express'
 import { Db, ObjectId } from 'mongodb'
 import { TokenType, UserRole } from '~/constants/enum'
@@ -101,12 +101,21 @@ export function createRoomDeviceAuthorizationRouter(
     ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') &&
     (emulator ? /^(localhost|127\.0\.0\.1|\[::1\]|10\.0\.2\.2)(?::\d+)?$/i : /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i).test(req.get('host') || '') &&
     !req.get('forwarded') && !req.get('x-forwarded-for') && !req.get('x-forwarded-host') && !req.get('x-forwarded-proto')
+  // A proxy-held secret authenticates HTTPS forwarding even when the backend port is public.
+  const isAuthenticatedPinProxy = (req: import('express').Request) => {
+    const secret = process.env.ROOM_SELECTION_PROXY_SECRET
+    const supplied = req.get('X-Jozo-Pin-Proxy')
+    if (!secret || secret.length < 32 || !supplied || req.get('X-Forwarded-Proto') !== 'https') return false
+    const expectedHash = createHash('sha256').update(secret).digest()
+    const suppliedHash = createHash('sha256').update(supplied).digest()
+    return timingSafeEqual(expectedHash, suppliedHash)
+  }
   // This quota is global across replicas and counts every attempt, including successes.
   // A shared quota prevents attackers bypassing a weak PIN by rotating source IPs.
   router.post('/permitted-rooms', async (req, res) => {
     const proxy = process.env.ROOM_SELECTION_HTTPS_PROXY
     const secure = Boolean((req.socket as import('tls').TLSSocket).encrypted) ||
-      Boolean(proxy && req.socket.remoteAddress === proxy && req.get('X-Forwarded-Proto') === 'https') || isLocalPinHttp(req, true)
+      Boolean(proxy && req.socket.remoteAddress === proxy && req.get('X-Forwarded-Proto') === 'https') || isAuthenticatedPinProxy(req) || isLocalPinHttp(req, true)
     if (!secure) return res.status(403).json({ error: 'HTTPS_REQUIRED' })
     let configured: string | null
     try { configured = await getRoomSelectionPinHash(db) }
@@ -143,7 +152,7 @@ export function createRoomDeviceAuthorizationRouter(
   router.put('/admin/room-selection-pin', requireAdminAccessToken, wrapRequestHandler(async (req, res) => {
     const proxy = process.env.ROOM_SELECTION_HTTPS_PROXY
     if (!(req.socket as import('tls').TLSSocket).encrypted &&
-      !(proxy && req.socket.remoteAddress === proxy && req.get('X-Forwarded-Proto') === 'https') && !isLocalPinHttp(req))
+      !(proxy && req.socket.remoteAddress === proxy && req.get('X-Forwarded-Proto') === 'https') && !isAuthenticatedPinProxy(req) && !isLocalPinHttp(req))
       throw new ErrorWithStatus({ status: 403, code: 'HTTPS_REQUIRED', message: 'Cần kết nối HTTPS để thiết lập PIN chọn phòng.' })
     if (Object.keys(req.query).length || !req.body || typeof req.body !== 'object' || Array.isArray(req.body) ||
       Object.keys(req.body).length !== 1 || typeof req.body.pin !== 'string' || !/^\d{4,6}$/.test(req.body.pin))

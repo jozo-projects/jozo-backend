@@ -41,6 +41,17 @@ it('fails closed for missing configuration, untrusted transport and limiter fail
   await send('123456').expect(503)
   expect(find).not.toHaveBeenCalled()
 })
+it('accepts a proxy-authenticated HTTPS request but rejects forged headers', async () => {
+  delete process.env.ROOM_SELECTION_HTTPS_PROXY
+  process.env.ROOM_SELECTION_PROXY_SECRET = 'test-only-0123456789abcdef0123456789abcdef'
+  try {
+    const call = (secret: string, proto = 'https') => request(app).post(endpoint)
+      .set('X-Forwarded-Proto', proto).set('X-Jozo-Pin-Proxy', secret).send({ pin: '123456' })
+    await call('incorrect').expect(403)
+    await call(process.env.ROOM_SELECTION_PROXY_SECRET, 'http').expect(403)
+    await call(process.env.ROOM_SELECTION_PROXY_SECRET).expect(200)
+  } finally { delete process.env.ROOM_SELECTION_PROXY_SECRET }
+})
 it('blocks attempts once shared quota is exhausted', async () => {
   jest.mocked(redis.eval).mockResolvedValueOnce([6, 500] as never)
   const response = await send('123456').expect(429)
