@@ -351,11 +351,12 @@ class FnbSalesMovementService {
   async aggregateSystemSoldByDate(businessDate: string): Promise<Record<string, number>> {
     const { from, to } = getFnbBusinessDateRange(businessDate)
 
-    const [karaokeStats, retailMap, membershipMap, coffeeMap] = await Promise.all([
+    const [karaokeStats, retailMap, membershipMap, coffeeMap, quizMap] = await Promise.all([
       this.aggregateKaraokeStatsByRange(from, to),
       this.aggregateMovementsBySource(from, to, ['retail']),
       this.aggregateMovementsBySource(from, to, ['membership']),
-      this.aggregateCoffeeSoldByRange(from, to)
+      this.aggregateCoffeeSoldByRange(from, to),
+      this.aggregateMovementsBySource(from, to, ['quiz'])
     ])
 
     const karaokeMap: Record<string, number> = {}
@@ -363,7 +364,7 @@ class FnbSalesMovementService {
       karaokeMap[item.itemId] = (karaokeMap[item.itemId] ?? 0) + item.quantity
     }
 
-    return this.mergeSoldMaps(karaokeMap, retailMap, membershipMap, coffeeMap)
+    return this.mergeSoldMaps(karaokeMap, retailMap, membershipMap, coffeeMap, quizMap)
   }
 
   /** systemSold theo ca nhân viên: lọc fnb_sales_movements theo createdBy trong ngày kinh doanh (cắt 03:00). */

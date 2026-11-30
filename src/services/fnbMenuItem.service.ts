@@ -161,12 +161,35 @@ class FnBMenuItemService {
     return await this.collection.find({ ...ROOT_PARENT_ID_FILTER, ...ACTIVE_MENU_ITEM_FILTER }).toArray()
   }
 
+  // Threshold edits must not write a previously read quantity over a concurrent sale.
+  async updateInventoryThresholds(id: string, minStock?: number, maxStock?: number): Promise<FnBMenuItem | null> {
+    const now = new Date()
+    // Preserve the legacy initialization for items without inventory, without
+    // overwriting inventory another writer may have created in the meantime.
+    await this.collection.updateOne(
+      { _id: new ObjectId(id), $expr: { $eq: [{ $ifNull: ['$inventory', null] }, null] } },
+      { $set: { inventory: { quantity: 0, lastUpdated: now } } }
+    )
+    await this.collection.updateOne(
+      { _id: new ObjectId(id) },
+      { $set: { 'inventory.minStock': minStock, 'inventory.maxStock': maxStock, 'inventory.lastUpdated': now, updatedAt: now } }
+    )
+    return this.collection.findOne({ _id: new ObjectId(id) })
+  }
+
   async updateMenuItem(
     id: string,
     data: Partial<FnBMenuItem>,
     classificationContext?: RevenueClassificationChangeContext,
     session?: ClientSession
   ): Promise<FnBMenuItem | null> {
+    // Internal idempotency markers are owned exclusively by the quiz stock writer.
+    data = { ...data }
+    for (const key of Object.keys(data)) {
+      if (key === 'quizStockMarkers' || key.startsWith('quizStockMarkers.')) {
+        delete (data as Record<string, unknown>)[key]
+      }
+    }
     assertValidClassification(data)
     if (data.revenueCategory !== undefined && session === undefined) {
       return databaseService.withTransaction((transactionSession) =>

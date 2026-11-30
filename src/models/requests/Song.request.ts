@@ -14,6 +14,7 @@ export interface AddSongRequestBody {
   hls_url?: string
   media_status?: 'pending' | 'downloading' | 'encoding' | 'uploading' | 'ready' | 'failed'
   timestamp?: number
+  playback_id?: string
   currentTime?: number
   // Sampling clock for currentTime; timestamp remains the queue-entry identity.
   position_timestamp?: number

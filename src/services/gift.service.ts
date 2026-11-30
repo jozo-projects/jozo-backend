@@ -47,13 +47,29 @@ class GiftService {
         })
       }
 
-      await collection.updateOne(
-        { _id: item.itemId },
+      const result = await collection.updateOne(
+        {
+          _id: item.itemId,
+          $expr: { $gte: [{ $add: [{ $ifNull: ['$inventory.quantity', 0] }, change] }, 0] }
+        },
         {
           $inc: { 'inventory.quantity': change },
           $set: { 'inventory.lastUpdated': new Date() }
         }
       )
+      if (!result.matchedCount) {
+        const latest = await collection.findOne({ _id: item.itemId })
+        if (!latest) {
+          throw new ErrorWithStatus({
+            message: `Không tìm thấy menu item ${item.itemId.toString()}`,
+            status: HTTP_STATUS_CODE.NOT_FOUND
+          })
+        }
+        throw new ErrorWithStatus({
+          message: `Tồn kho không đủ cho ${item.name}`,
+          status: HTTP_STATUS_CODE.BAD_REQUEST
+        })
+      }
     }
   }
 

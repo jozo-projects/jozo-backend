@@ -12,7 +12,8 @@ export const defaultErrorHandler = (err: any, req: Request, res: Response, next:
 
   if (err instanceof ErrorWithStatus) {
     return res.status(err.status || HTTP_STATUS_CODE.INTERNAL_SERVER_ERROR).json({
-      message: err.message
+      message: err.message,
+      ...(err.code ? { code: err.code } : {})
     })
   }
 

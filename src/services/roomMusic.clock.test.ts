@@ -20,14 +20,14 @@ describe('now-playing snapshot clock', () => {
 
   it('pairs an already elapsed position with its sample time without changing queue identity', async () => {
     jest.spyOn(Date, 'now').mockReturnValue(100000)
-    jest.mocked(redis.get).mockResolvedValue(JSON.stringify({ video_id: 'one', timestamp: 90000, duration: 338 }))
+    jest.mocked(redis.get).mockResolvedValue(JSON.stringify({ video_id: 'one', playback_id: 'clock-id', timestamp: 90000, duration: 338 }))
     const snapshot = await roomMusicServices.getNowPlaying('test-clock')
     expect(snapshot).toMatchObject({ currentTime: 10, timestamp: 90000, position_timestamp: 100000 })
   })
 
   it('retains the queue identity across successive snapshots', async () => {
     const clock = jest.spyOn(Date, 'now').mockReturnValue(100000)
-    jest.mocked(redis.get).mockResolvedValue(JSON.stringify({ video_id: 'one', timestamp: 90000, duration: 338 }))
+    jest.mocked(redis.get).mockResolvedValue(JSON.stringify({ video_id: 'one', playback_id: 'clock-id', timestamp: 90000, duration: 338 }))
     const first = await roomMusicServices.getNowPlaying('test-clock')
     clock.mockReturnValue(102000)
     const second = await roomMusicServices.getNowPlaying('test-clock')
@@ -38,7 +38,7 @@ describe('now-playing snapshot clock', () => {
     jest.spyOn(Date, 'now').mockReturnValue(500000)
     jest.mocked(redis.get).mockImplementation(async (key) => {
       if (key.toString().endsWith('_now_playing'))
-        return JSON.stringify({ video_id: 'one', timestamp: 90000, duration: 338 })
+        return JSON.stringify({ video_id: 'one', playback_id: 'clock-id', timestamp: 90000, duration: 338 })
       if (key.toString().endsWith('_current_time'))
         return JSON.stringify({ videoId: 'one', currentTime: 40, isPlaying: true, timestamp: 499000 })
       return 'play'
@@ -50,7 +50,7 @@ describe('now-playing snapshot clock', () => {
     jest.spyOn(Date, 'now').mockReturnValue(500000)
     jest.mocked(redis.get).mockImplementation(async (key) => {
       if (key.toString().endsWith('_now_playing'))
-        return JSON.stringify({ video_id: 'one', timestamp: 90000, duration: 338 })
+        return JSON.stringify({ video_id: 'one', playback_id: 'clock-id', timestamp: 90000, duration: 338 })
       if (key.toString().endsWith('_current_time'))
         return JSON.stringify({ videoId: 'one', currentTime: 40, isPlaying: false, timestamp: 100000 })
       return 'play'
@@ -62,7 +62,7 @@ describe('now-playing snapshot clock', () => {
     jest.spyOn(Date, 'now').mockReturnValue(100000)
     jest.mocked(redis.get).mockImplementation(async (key) => {
       if (key.toString().endsWith('_now_playing'))
-        return JSON.stringify({ video_id: 'one', timestamp: 90000, duration: 338 })
+        return JSON.stringify({ video_id: 'one', playback_id: 'clock-id', timestamp: 90000, duration: 338 })
       if (key.toString().endsWith('_current_time'))
         return JSON.stringify({ videoId: 'one', currentTime: 300, isPlaying: false, timestamp: 80000 })
       return 'play'
@@ -74,16 +74,53 @@ describe('now-playing snapshot clock', () => {
     jest.spyOn(Date, 'now').mockReturnValue(500000)
     jest.mocked(redis.get).mockImplementation(async (key) => {
       if (key.toString().endsWith('_now_playing'))
-        return JSON.stringify({ video_id: 'one', timestamp: 90000, duration: 338 })
+        return JSON.stringify({ video_id: 'one', playback_id: 'clock-id', timestamp: 90000, duration: 338 })
       if (key.toString().endsWith('_current_time')) return '0'
       return 'pause'
     })
     expect(await roomMusicServices.getNowPlaying('test-clock')).toMatchObject({ currentTime: 0, isPlaying: false })
   })
 
+  describe('player duration', () => {
+    const snapshotFor = async (sample: unknown) => {
+      jest.spyOn(Date, 'now').mockReturnValue(100000)
+      jest.mocked(redis.get).mockImplementation(async (key) => {
+        if (key.toString().endsWith('_now_playing'))
+          return JSON.stringify({ video_id: 'one', playback_id: 'clock-id', timestamp: 90000, duration: 30 })
+        if (key.toString().endsWith('_current_time')) return JSON.stringify(sample)
+        return 'play'
+      })
+      return roomMusicServices.getNowPlaying('test-clock')
+    }
+
+    it('uses player duration on reconnect without metadata-induced EOF', async () => {
+      expect(await snapshotFor({ videoId: 'one', currentTime: 40, duration: 120, timestamp: 99000, isPlaying: true }))
+        .toMatchObject({ duration: 120, currentTime: 41, timestamp: 90000 })
+    })
+
+    it.each([0, -1, null, '120'])('preserves metadata for invalid duration %p', async (duration) => {
+      expect(await snapshotFor({ videoId: 'one', currentTime: 10, duration, timestamp: 99000 }))
+        .toMatchObject({ duration: 30 })
+    })
+
+    it.each([
+      { videoId: 'other', timestamp: 99000 },
+      { videoId: 'one', timestamp: 89000 },
+      { videoId: 'one', timestamp: 90000 },
+      { videoId: 'one', timestamp: 101000 }
+    ])('ignores duration from a different or stale playback sample %p', async (identity) => {
+      expect(await snapshotFor({ ...identity, currentTime: 10, duration: 120 })).toMatchObject({ duration: 30 })
+    })
+
+    it('retains duration and position after a reporting outage', async () => {
+      expect(await snapshotFor({ videoId: 'one', currentTime: 40, duration: 120, timestamp: 91000, isPlaying: true }))
+        .toMatchObject({ duration: 120, currentTime: 40 })
+    })
+  })
+
   it('never returns a negative position for a future queue timestamp', async () => {
     jest.spyOn(Date, 'now').mockReturnValue(100000)
-    jest.mocked(redis.get).mockResolvedValue(JSON.stringify({ video_id: 'one', timestamp: 101000, duration: 338 }))
+    jest.mocked(redis.get).mockResolvedValue(JSON.stringify({ video_id: 'one', playback_id: 'clock-id', timestamp: 101000, duration: 338 }))
     expect(await roomMusicServices.getNowPlaying('test-clock')).toMatchObject({ currentTime: 0 })
   })
 })

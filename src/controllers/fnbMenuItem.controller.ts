@@ -728,17 +728,11 @@ export const updateVariantInventory = async (req: Request, res: Response, next: 
       return res.status(HttpStatusCode.NotFound).json({ message: 'Không tìm thấy menu item' })
     }
 
-    const updateData: Partial<FnBMenuItem> = {
-      inventory: {
-        quantity: currentItem.inventory?.quantity || 0,
-        minStock: minStock ? Number(minStock) : undefined,
-        maxStock: maxStock ? Number(maxStock) : undefined,
-        lastUpdated: new Date()
-      },
-      updatedAt: new Date()
-    }
-
-    const result = await fnBMenuItemService.updateMenuItem(id, updateData)
+    const result = await fnBMenuItemService.updateInventoryThresholds(
+      id,
+      minStock ? Number(minStock) : undefined,
+      maxStock ? Number(maxStock) : undefined
+    )
     if (!result) return res.status(HttpStatusCode.NotFound).json({ message: 'Không tìm thấy menu item để cập nhật' })
 
     return res.status(HttpStatusCode.Ok).json({

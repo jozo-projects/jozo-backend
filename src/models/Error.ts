@@ -10,10 +10,12 @@ export interface ErrorsType {
 
 export class ErrorWithStatus extends Error {
   status: number
+  code?: string
 
-  constructor({ message, status }: { message: string; status: number }) {
+  constructor({ message, status, code }: { message: string; status: number; code?: string }) {
     super(message)
     this.status = status
+    this.code = code
     this.name = 'ErrorWithStatus'
     Object.setPrototypeOf(this, new.target.prototype)
   }

@@ -86,7 +86,8 @@ export const addSong = async (
       nowPlaying = await roomMusicServices.getNowPlaying(roomId)
 
       if (!nowPlaying && currentQueue.length > 0) {
-        const { nowPlaying: nextSong, queue } = await roomMusicServices.playNextSong(roomId)
+        const { nowPlaying: nextSong, queue, changed } = await roomMusicServices.playNextSong(roomId, true)
+        if (!changed || !nextSong) return res.status(HTTP_STATUS_CODE.CREATED).json({ message: SONG_QUEUE_MESSAGES.ADD_SONG_TO_QUEUE_SUCCESS, result: { nowPlaying: await roomMusicServices.getNowPlaying(roomId), queue: await roomMusicServices.getSongsInQueue(roomId) } })
 
         // Emit các sự kiện khi bắt đầu phát bài hát mới
         serverService.io.to(roomId).emit('queue_updated', queue)
@@ -98,8 +99,7 @@ export const addSong = async (
         serverService.io.to(roomId).emit('play_song', {
           ...nextSong,
           isPlaying: true,
-          currentTime: 0,
-          timestamp: Date.now()
+          currentTime: 0
         })
 
         return res.status(HTTP_STATUS_CODE.CREATED).json({
@@ -244,16 +244,24 @@ export const removeAllSongsInQueue = async (req: Request, res: Response, next: N
 export const playNextSong = async (req: Request, res: Response, next: NextFunction) => {
   const { roomId } = req.params
 
+  const expectedPlaybackId = req.body?.expectedPlaybackId
+  if (expectedPlaybackId !== undefined && (typeof expectedPlaybackId !== 'string' || !expectedPlaybackId))
+    return res.status(HTTP_STATUS_CODE.BAD_REQUEST).json({ message: 'Invalid expectedPlaybackId' })
+
   try {
-    // Kiểm tra trạng thái hiện tại trước khi thực hiện thay đổi
+    const raw = await redis.get(`room_${roomId}_now_playing`)
     const currentNowPlaying = await roomMusicServices.getNowPlaying(roomId)
 
-    const { nowPlaying, queue } = await roomMusicServices.playNextSong(roomId)
+    const { nowPlaying, queue, changed } = await roomMusicServices.advancePlayback(roomId, expectedPlaybackId !== undefined ? { playbackId: expectedPlaybackId } : raw === null ? null : { raw })
+    if (!changed) return res.status(HTTP_STATUS_CODE.CONFLICT).json({ message: 'Playback changed; refresh and retry' })
 
+    const latest = await redis.get(`room_${roomId}_now_playing`)
+    if (nowPlaying ? !latest || JSON.parse(latest).playback_id !== nowPlaying.playback_id : !!latest)
+      return res.status(HTTP_STATUS_CODE.CONFLICT).json({ message: 'Playback changed; refresh and retry' })
     if (!nowPlaying && queue.length === 0) {
       // Chỉ xóa now_playing khi không còn bài hát nào trong hàng đợi
-      await redis.del(`room_${roomId}_now_playing`)
       serverService.io.to(roomId).emit('now_playing_cleared')
+      serverService.io.to(roomId).emit('queue_updated', queue)
 
       return res.status(HTTP_STATUS_CODE.NOT_FOUND).json({
         message: SONG_QUEUE_MESSAGES.NO_SONG_IN_QUEUE,
@@ -264,25 +272,7 @@ export const playNextSong = async (req: Request, res: Response, next: NextFuncti
       })
     }
 
-    // Reset các trạng thái liên quan đến playback
-    await Promise.all([
-      redis.set(`room_${roomId}_playback`, 'play'),
-      redis.set(`room_${roomId}_current_time`, '0'),
-      redis.set(
-        `room_${roomId}_now_playing`,
-        JSON.stringify({
-          ...nowPlaying,
-          currentTime: 0,
-          timestamp: Date.now()
-        })
-      )
-    ])
-
-    const transitionNowPlaying = (await roomMusicServices.getNowPlaying(roomId)) || {
-      ...nowPlaying,
-      currentTime: 0,
-      timestamp: Date.now()
-    }
+    const transitionNowPlaying = nowPlaying
 
     // Emit các sự kiện theo thứ tự
     serverService.io.to(roomId).emit('queue_updated', queue)
@@ -298,8 +288,7 @@ export const playNextSong = async (req: Request, res: Response, next: NextFuncti
     serverService.io.to(roomId).emit('play_song', {
       ...transitionNowPlaying,
       isPlaying: true,
-      currentTime: 0,
-      timestamp: Date.now()
+      currentTime: 0
     })
 
     res.status(HTTP_STATUS_CODE.OK).json({
@@ -307,8 +296,7 @@ export const playNextSong = async (req: Request, res: Response, next: NextFuncti
       result: {
         nowPlaying: {
           ...transitionNowPlaying,
-          currentTime: 0,
-          timestamp: Date.now()
+          currentTime: 0
         },
         queue
       }
@@ -378,7 +366,6 @@ export const moveQueueBetweenRooms = async (
 export const controlPlayback = async (req: Request<ParamsDictionary>, res: Response, next: NextFunction) => {
   const { roomId, action } = req.params
   const { current_time } = req.body
-  const BUFFER_TIME = 1.5 // Buffer 1.5 giây
 
   try {
     const nowPlaying = await roomMusicServices.getNowPlaying(roomId)
@@ -390,31 +377,6 @@ export const controlPlayback = async (req: Request<ParamsDictionary>, res: Respo
           status: HTTP_STATUS_CODE.NOT_FOUND
         })
       )
-    }
-
-    // Kiểm tra nếu video gần kết thúc (còn 1.5s hoặc ít hơn)
-    if (current_time && nowPlaying.duration) {
-      const remainingTime = nowPlaying.duration - current_time
-      if (remainingTime <= BUFFER_TIME) {
-        // Tự động chuyển sang bài tiếp theo
-        const { nowPlaying: nextSong, queue } = await roomMusicServices.playNextSong(roomId)
-
-        if (nextSong) {
-          serverService.io.to(roomId).emit('video_event', {
-            event: 'play',
-            videoId: nextSong.video_id,
-            currentTime: 0
-          })
-
-          return res.status(HTTP_STATUS_CODE.OK).json({
-            message: SONG_QUEUE_MESSAGES.SONG_IS_NOW_PLAYING,
-            result: {
-              nowPlaying: nextSong,
-              queue
-            }
-          })
-        }
-      }
     }
 
     // Emit video_event thay vì play_song/pause_song riêng lẻ
@@ -517,6 +479,10 @@ export const playChosenSong = async (req: Request, res: Response, next: NextFunc
   const { roomId } = req.params
   const { videoIndex } = req.body
 
+  const expectedPlaybackId = req.body?.expectedPlaybackId
+  if (expectedPlaybackId !== undefined && (typeof expectedPlaybackId !== 'string' || !expectedPlaybackId))
+    return res.status(HTTP_STATUS_CODE.BAD_REQUEST).json({ message: 'Invalid expectedPlaybackId' })
+
   if (videoIndex === undefined || videoIndex === null) {
     return next(
       new ErrorWithStatus({
@@ -527,11 +493,16 @@ export const playChosenSong = async (req: Request, res: Response, next: NextFunc
   }
 
   try {
-    // Kiểm tra trạng thái hiện tại trước khi thực hiện thay đổi
+    const raw = await redis.get(`room_${roomId}_now_playing`)
     const currentNowPlaying = await roomMusicServices.getNowPlaying(roomId)
 
     // Phát bài hát được chọn từ hàng đợi
-    const { nowPlaying, queue } = await roomMusicServices.playChosenSong(roomId, parseInt(videoIndex))
+    const { nowPlaying, queue, changed } = await roomMusicServices.advancePlayback(roomId, expectedPlaybackId !== undefined ? { playbackId: expectedPlaybackId } : raw === null ? null : { raw }, parseInt(videoIndex), true)
+    if (!changed) return res.status(HTTP_STATUS_CODE.CONFLICT).json({ message: 'Playback or queue changed; refresh and retry' })
+
+    const latest = await redis.get(`room_${roomId}_now_playing`)
+    if (!latest || JSON.parse(latest).playback_id !== nowPlaying?.playback_id)
+      return res.status(HTTP_STATUS_CODE.CONFLICT).json({ message: 'Playback changed; refresh and retry' })
 
     if (!nowPlaying) {
       return res.status(HTTP_STATUS_CODE.NOT_FOUND).json({
@@ -543,19 +514,6 @@ export const playChosenSong = async (req: Request, res: Response, next: NextFunc
       })
     }
 
-    // Reset các trạng thái liên quan đến playback
-    await Promise.all([
-      redis.set(`room_${roomId}_playback`, 'play'),
-      redis.set(`room_${roomId}_current_time`, '0'),
-      redis.set(
-        `room_${roomId}_now_playing`,
-        JSON.stringify({
-          ...nowPlaying,
-          currentTime: 0,
-          timestamp: Date.now()
-        })
-      )
-    ])
 
     // Emit các sự kiện theo thứ tự
     serverService.io.to(roomId).emit('queue_updated', queue)
@@ -571,8 +529,7 @@ export const playChosenSong = async (req: Request, res: Response, next: NextFunc
     serverService.io.to(roomId).emit('play_song', {
       ...nowPlaying,
       isPlaying: true,
-      currentTime: 0,
-      timestamp: Date.now()
+      currentTime: 0
     })
 
     res.status(HTTP_STATUS_CODE.OK).json({
@@ -580,8 +537,7 @@ export const playChosenSong = async (req: Request, res: Response, next: NextFunc
       result: {
         nowPlaying: {
           ...nowPlaying,
-          currentTime: 0,
-          timestamp: Date.now()
+          currentTime: 0
         },
         queue
       }

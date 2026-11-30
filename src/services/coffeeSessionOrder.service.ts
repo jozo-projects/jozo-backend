@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto'
 import { MongoServerError, ObjectId } from 'mongodb'
+import { applyFnbOrderInventoryBatch } from './fnbOrderInventory.service'
 import { HTTP_STATUS_CODE } from '~/constants/httpStatus'
 import { ErrorWithStatus } from '~/models/Error'
 import { FNBOrder, FNBOrderSelection } from '~/models/schemas/FNB.schema'
@@ -330,6 +331,7 @@ class CoffeeSessionOrderService {
     const nextItems = aggregateQuantitiesByItemId(nextOrder)
     const itemIds = new Set([...Object.keys(currentItems), ...Object.keys(nextItems)])
     const movementDeltas: Array<{ itemId: string; delta: number }> = []
+    const inventoryChanges: Array<{ itemId: string; delta: number; item: any; isVariant: boolean }> = []
 
     for (const itemId of itemIds) {
       const currentQuantity = currentItems[itemId] || 0
@@ -348,32 +350,10 @@ class CoffeeSessionOrderService {
         })
       }
 
-      if (!item.inventory) continue
-
-      const nextInventoryQuantity = item.inventory.quantity - delta
-
-      if (isVariant) {
-        await fnbMenuItemService.updateMenuItem(itemId, {
-          inventory: {
-            ...item.inventory,
-            quantity: nextInventoryQuantity,
-            lastUpdated: new Date()
-          },
-          updatedAt: new Date()
-        })
-      } else {
-        await databaseService.fnbMenu.updateOne(
-          { _id: new ObjectId(itemId) },
-          {
-            $set: {
-              'inventory.quantity': nextInventoryQuantity,
-              'inventory.lastUpdated': new Date(),
-              updatedAt: new Date()
-            }
-          }
-        )
-      }
+      inventoryChanges.push({ itemId, delta, item, isVariant })
     }
+
+    await applyFnbOrderInventoryBatch(inventoryChanges)
 
     if (context && movementDeltas.length > 0) {
       await fnbSalesMovementService.logDeltas(

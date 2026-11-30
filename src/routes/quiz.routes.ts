@@ -3,6 +3,7 @@ import { Db, ObjectId } from 'mongodb'
 import { QuizCampaign, publicQuizQuestion, selectQuizReward, validateQuizCampaign } from '~/services/quizEvent'
 import { RoomScheduleStatus } from '~/constants/enum'
 import { pickCurrentRoomScheduleForClientFnb } from '~/utils/currentRoomSchedule'
+import { compensateQuizStock, fulfillQuizStock } from '~/services/quizStock'
 
 const quizErrorMessages: Record<string, string> = {
   QUIZ_UNAVAILABLE: 'Không thể xử lý quiz lúc này. Vui lòng thử lại sau.',
@@ -24,11 +25,15 @@ const quizErrorMessages: Record<string, string> = {
   ROOM_NOT_AVAILABLE: 'Không thể ghi quà vào lượt phòng này. Vui lòng thử lại.',
   ROOM_ENDED: 'Lượt phòng đã kết thúc, không thể thêm quà.',
   SCHEDULE_NOT_FOUND: 'Không tìm thấy lượt phòng. Vui lòng kiểm tra lại.',
-  GIFT_CONFLICT: 'Lượt phòng đã có quà khác. Vui lòng liên hệ quản lý.'
+  GIFT_CONFLICT: 'Lượt phòng đã có quà khác. Vui lòng liên hệ quản lý.',
+  STOCK_RECOVERY_CONFLICT: 'Trạng thái khôi phục đã thay đổi. Vui lòng tải lại và kiểm tra.',
+  STOCK_RECOVERY_FAILED: 'Chưa thể khôi phục tồn kho. Vui lòng thử lại với cùng mã khôi phục hoặc liên hệ quản lý.',
+  STOCK_CLAIM_INCOMPLETE: 'Chưa hoàn tất ghi quà hoặc tồn kho. Thử xác nhận lại; nếu không thành công, liên hệ quản lý kiểm tra và khôi phục.',
+  STOCK_INSUFFICIENT: 'Tồn kho không đủ hoặc món quà không khả dụng. Bổ sung tồn kho rồi xác nhận lại; nếu cần hủy, liên hệ quản lý khôi phục.'
 }
 
 // Every attempt uses the schedule ObjectId as its Mongo _id: no auxiliary index is required.
-export function createQuizRouter(db: Pick<Db, 'collection'>, admin: RequestHandler, staff: RequestHandler, authorize: (req: Request, room: string) => Promise<boolean>, notifyReward?: (event: { scheduleId: string; roomId: string }) => void | Promise<void>) {
+export function createQuizRouter(db: Pick<Db, 'collection'>, admin: RequestHandler, staff: RequestHandler, authorize: (req: Request, room: string) => Promise<boolean>, notifyReward?: (event: { scheduleId: string; roomId: string }) => void | Promise<void>, experimentalStock = false) {
   const router = Router()
   const campaigns = db.collection<any>('quiz_campaigns'), attempts = db.collection<any>('quiz_attempts')
   const schedules = db.collection<any>('room_schedules')
@@ -194,10 +199,35 @@ export function createQuizRouter(db: Pick<Db, 'collection'>, admin: RequestHandl
       const items = a.reward.items
       if (!Array.isArray(items) || !items.length || items.some((i: any) => !/^[a-f\d]{24}$/i.test(i.menuItemId || '') || typeof i.name !== 'string' || !i.name.trim() || !Number.isSafeInteger(i.quantity) || i.quantity < 1)) return res.status(409).json({ error: 'REWARD_ITEM_UNAVAILABLE', message: 'Quà không hợp lệ; vui lòng liên hệ quản lý.' })
       let schedule = await schedules.findOne({ _id: id })
+      // Never publish a previously interrupted experimental claim via the legacy path.
+      if (!experimentalStock && schedule?.quizStockClaim && !schedule?.quizGift) return res.status(503).json({ error: 'QUIZ_UNAVAILABLE' })
+      if (experimentalStock && schedule?.quizGift?.attemptId !== id.toString()) {
+        if (await db.collection('bills').findOne({ scheduleId: { $in: [id, id.toString()] } })) return res.status(409).json({ error: 'BILL_ALREADY_SAVED' })
+        try { await fulfillQuizStock(db, id, items, actor) } catch (error) {
+          if ((error as Error).message === 'INSUFFICIENT_STOCK') return res.status(409).json({ error: 'STOCK_INSUFFICIENT' })
+          if ((error as Error).message === 'CLAIM_CONFLICT') {
+            // Re-read after the failed atomic claim: the earlier snapshot can be stale.
+            schedule = await schedules.findOne({ _id: id })
+            if (schedule?.quizGift?.attemptId === id.toString() && JSON.stringify(schedule.quizGift.items) === JSON.stringify(items)) {
+              // A concurrent retry completed the same claim.
+            } else {
+              if (await db.collection('bills').findOne({ scheduleId: { $in: [id, id.toString()] } })) return res.status(409).json({ error: 'BILL_ALREADY_SAVED' })
+              if (!schedule) return res.status(409).json({ error: 'SCHEDULE_NOT_FOUND' })
+              // An outstanding claim may already have deducted stock; leave it recoverable.
+              if (!schedule.quizStockClaim) {
+                if (schedule.status !== 'in use') return res.status(409).json({ error: 'ROOM_ENDED' })
+                if (schedule.quizGift != null) return res.status(409).json({ error: 'GIFT_CONFLICT' })
+              }
+              return res.status(503).json({ error: 'STOCK_CLAIM_INCOMPLETE' })
+            }
+          } else return res.status(503).json({ error: 'STOCK_CLAIM_INCOMPLETE' })
+        }
+        schedule = await schedules.findOne({ _id: id })
+      }
       if (schedule?.quizGift?.attemptId !== id.toString()) {
         const hasBill = async () => !!(await db.collection('bills').findOne({ scheduleId: { $in: [id, id.toString()] } }))
         if (await hasBill()) return res.status(409).json({ error: 'BILL_ALREADY_SAVED' })
-        await schedules.updateOne({ _id: id, status: 'in use', quizGift: null }, { $set: { quizGift: { attemptId: id.toString(), items, confirmedBy: actor, confirmedAt: new Date() } } })
+        await schedules.updateOne({ _id: id, status: 'in use', quizGift: null, quizStockClaim: null }, { $set: { quizGift: { attemptId: id.toString(), items, confirmedBy: actor, confirmedAt: new Date() } } })
         schedule = await schedules.findOne({ _id: id })
         if (schedule?.quizGift?.attemptId !== id.toString()) {
           if (await hasBill()) return res.status(409).json({ error: 'BILL_ALREADY_SAVED' })
@@ -210,6 +240,27 @@ export function createQuizRouter(db: Pick<Db, 'collection'>, admin: RequestHandl
       await attempts.updateOne({ _id: id }, { $set: { delivered: true, ...(schedule.quizGift.confirmedAt ? { deliveredAt: schedule.quizGift.confirmedAt } : {}) } })
       return res.json({ attempt: { ...await view({ ...a, delivered: true }), confirmedBy: schedule.quizGift.confirmedBy ?? null, confirmedAt: schedule.quizGift.confirmedAt ?? null } })
     } catch { return res.status(503).json({ error: 'QUIZ_UNAVAILABLE' }) }
+  })
+  // Recovery stays available even when new stock claims are disabled. Require the
+  // observed token so a stale operator cannot abort a later claim.
+  router.get('/results/:scheduleId/stock-recovery', admin, async (req, res) => {
+    if (!/^[a-f\d]{24}$/i.test(req.params.scheduleId)) return res.status(400).json({ error: 'INVALID_ID' })
+    try {
+      const schedule = await schedules.findOne({ _id: new ObjectId(req.params.scheduleId) })
+      if (!schedule) return res.status(404).json({ error: 'SCHEDULE_NOT_FOUND' })
+      const claim = schedule.quizStockClaim
+      return res.json({ claim: claim?.token ? { token: claim.token.toString(), state: claim.state, items: claim.items, createdAt: claim.createdAt } : null, delivered: !!schedule.quizGift })
+    } catch { return res.status(503).json({ error: 'QUIZ_UNAVAILABLE' }) }
+  })
+  router.post('/results/:scheduleId/stock-recovery', admin, async (req, res) => {
+    if (!/^[a-f\d]{24}$/i.test(req.params.scheduleId) || typeof req.body?.token !== 'string' || !/^[a-f\d]{24}$/i.test(req.body.token)) return res.status(400).json({ error: 'INVALID_ID' })
+    try {
+      await compensateQuizStock(db, new ObjectId(req.params.scheduleId), new ObjectId(req.body.token))
+      return res.json({ recovered: true })
+    } catch (error) {
+      if ((error as Error).message === 'CLAIM_CONFLICT') return res.status(409).json({ error: 'STOCK_RECOVERY_CONFLICT' })
+      return res.status(503).json({ error: 'STOCK_RECOVERY_FAILED' })
+    }
   })
   return router
 }

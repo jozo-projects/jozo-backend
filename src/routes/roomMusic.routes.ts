@@ -47,6 +47,7 @@ import {
 } from '~/controllers/supportRequest.controller'
 import { updateLimiter } from '~/middlewares/rateLimiter.middleware'
 import { roomMusicServices } from '~/services/roomMusic.service'
+import { findArtistCandidates } from '~/services/confirmedArtists'
 import { getMediaUrls } from '~/services/video.service'
 import { wrapRequestHandler } from '~/utils/handlers'
 import musicCategoryRouter from './musicCategory.routes'
@@ -322,6 +323,10 @@ roomMusicRouter.get('/search-songs/remote', wrapRequestHandler(searchRemoteSongs
  * @method GET
  * @author QuangDoo
  */
+roomMusicRouter.get('/:roomId/autocomplete/artists', wrapRequestHandler(async (req, res) => {
+  const keyword = typeof req.query.keyword === 'string' ? req.query.keyword : ''
+  res.status(HTTP_STATUS_CODE.OK).json({ result: await findArtistCandidates(keyword) })
+}))
 roomMusicRouter.get('/:roomId/autocomplete/local', wrapRequestHandler(getLocalSongNames))
 roomMusicRouter.get('/:roomId/autocomplete', wrapRequestHandler(getSongName))
 

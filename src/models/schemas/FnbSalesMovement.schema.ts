@@ -1,6 +1,6 @@
 import { ObjectId } from 'mongodb'
 
-export type FnbSalesSource = 'karaoke' | 'coffee' | 'retail' | 'membership'
+export type FnbSalesSource = 'karaoke' | 'coffee' | 'retail' | 'membership' | 'quiz'
 
 export interface IFnbSalesMovement {
   _id?: ObjectId | string

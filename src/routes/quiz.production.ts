@@ -25,4 +25,4 @@ export default createQuizRouter(databaseService.quizStore, access([UserRole.Admi
   // Native import() does not use tsconfig-paths in NodeNext; resolve lazily through the same CommonJS loader as index.ts.
   const { default: serverService } = require('~/services/server.service') as typeof import('~/services/server.service')
   serverService.io.to('management').emit('quiz_reward_earned', event)
-})
+}, true)

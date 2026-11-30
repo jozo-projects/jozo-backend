@@ -254,7 +254,7 @@ export class DatabaseService {
   }
 
   get quizStore(): Pick<Db, 'collection'> {
-    const allowed = new Set(['rooms', 'room_schedules', 'quiz_campaigns', 'quiz_attempts', 'fnb_menu_item', 'bills'])
+    const allowed = new Set(['rooms', 'room_schedules', 'quiz_campaigns', 'quiz_attempts', 'fnb_menu_item', 'fnb_sales_movements', 'bills'])
     const collection = ((name: string) => {
       if (!allowed.has(name)) throw new Error('PROTECTED_COLLECTION')
       return this.#db.collection(name)

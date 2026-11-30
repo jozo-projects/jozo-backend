@@ -1,6 +1,8 @@
+import { applyFnbOrderInventoryDelta, applyFnbOrderInventoryBatch } from '~/services/fnbOrderInventory.service'
 import { NextFunction, Request, Response } from 'express'
 import { ObjectId, WithId } from 'mongodb'
 import { HTTP_STATUS_CODE } from '~/constants/httpStatus'
+
 import { FNB_MESSAGES } from '~/constants/messages'
 import { ErrorWithStatus } from '~/models/Error'
 import { RoomSchedule } from '~/models/schemas/RoomSchdedule.schema'
@@ -78,7 +80,10 @@ export const submitClientCart = async (req: Request, res: Response, next: NextFu
       })
     }
 
-    const currentSchedule = await requireCurrentClientFnbSchedule(room, roomId)
+    const currentSchedule = await roomMusicServices.findActiveBillSchedule(room)
+    if (!currentSchedule?._id) {
+      throw new ErrorWithStatus({ status: HTTP_STATUS_CODE.CONFLICT, code: 'FNB_NO_IN_USE_SESSION', message: 'Box chưa có phiên đang sử dụng, không thể gửi giỏ hàng.' })
+    }
 
     const currentOrder = await fnbOrderService.getFnbOrdersByRoomSchedule(currentSchedule._id.toString())
 
@@ -131,31 +136,8 @@ export const submitClientCart = async (req: Request, res: Response, next: NextFu
 
     // Update inventory
     for (const { itemId, delta, item, isVariant } of inventoryUpdates) {
-      if (item.inventory) {
-        const newInventoryQuantity = item.inventory.quantity - delta
-        if (isVariant) {
-          await fnbMenuItemService.updateMenuItem(itemId, {
-            inventory: {
-              ...item.inventory,
-              quantity: newInventoryQuantity,
-              lastUpdated: new Date()
-            },
-            updatedAt: new Date()
-          })
-        } else {
-          await databaseService.fnbMenu.updateOne(
-            { _id: new ObjectId(itemId) },
-            {
-              $set: {
-                'inventory.quantity': newInventoryQuantity,
-                'inventory.lastUpdated': new Date(),
-                updatedAt: new Date()
-              }
-            }
-          )
-        }
-      }
     }
+    await applyFnbOrderInventoryBatch(inventoryUpdates)
 
     // Chỉ reserve tồn kho khi khách submit. Chưa add vào fnbOrder/bill cho tới khi admin xác nhận phục vụ.
 
@@ -329,33 +311,8 @@ export const addClientFnbOrderItems = async (req: Request, res: Response, next: 
           })
         }
       }
-
-      // Update inventory
-      if (item.inventory && delta !== 0) {
-        const newInventoryQuantity = item.inventory.quantity - delta
-        if (isVariant) {
-          await fnbMenuItemService.updateMenuItem(itemId, {
-            inventory: {
-              ...item.inventory,
-              quantity: newInventoryQuantity,
-              lastUpdated: new Date()
-            },
-            updatedAt: new Date()
-          })
-        } else {
-          await databaseService.fnbMenu.updateOne(
-            { _id: new ObjectId(itemId) },
-            {
-              $set: {
-                'inventory.quantity': newInventoryQuantity,
-                'inventory.lastUpdated': new Date(),
-                updatedAt: new Date()
-              }
-            }
-          )
-        }
-      }
     }
+    await applyFnbOrderInventoryBatch(inventoryUpdates)
 
     await fnbSalesMovementService.logDeltas(
       inventoryUpdates.map(({ itemId, delta }) => ({ itemId, delta })),
@@ -521,31 +478,8 @@ export const removeClientFnbOrderItems = async (req: Request, res: Response, nex
 
     // Update inventory (trả lại kho)
     for (const { itemId, delta, item, isVariant } of inventoryUpdates) {
-      if (item.inventory) {
-        const newInventoryQuantity = item.inventory.quantity - delta // delta âm nên sẽ CỘNG vào kho
-        if (isVariant) {
-          await fnbMenuItemService.updateMenuItem(itemId, {
-            inventory: {
-              ...item.inventory,
-              quantity: newInventoryQuantity,
-              lastUpdated: new Date()
-            },
-            updatedAt: new Date()
-          })
-        } else {
-          await databaseService.fnbMenu.updateOne(
-            { _id: new ObjectId(itemId) },
-            {
-              $set: {
-                'inventory.quantity': newInventoryQuantity,
-                'inventory.lastUpdated': new Date(),
-                updatedAt: new Date()
-              }
-            }
-          )
-        }
-      }
     }
+    await applyFnbOrderInventoryBatch(inventoryUpdates)
 
     await fnbSalesMovementService.logDeltas(
       inventoryUpdates.map(({ itemId, delta }) => ({ itemId, delta })),
@@ -719,33 +653,8 @@ export const setClientFnbOrder = async (req: Request, res: Response, next: NextF
           })
         }
       }
-
-      // Update inventory
-      if (item.inventory && delta !== 0) {
-        const newInventoryQuantity = item.inventory.quantity - delta
-        if (isVariant) {
-          await fnbMenuItemService.updateMenuItem(itemId, {
-            inventory: {
-              ...item.inventory,
-              quantity: newInventoryQuantity,
-              lastUpdated: new Date()
-            },
-            updatedAt: new Date()
-          })
-        } else {
-          await databaseService.fnbMenu.updateOne(
-            { _id: new ObjectId(itemId) },
-            {
-              $set: {
-                'inventory.quantity': newInventoryQuantity,
-                'inventory.lastUpdated': new Date(),
-                updatedAt: new Date()
-              }
-            }
-          )
-        }
-      }
     }
+    await applyFnbOrderInventoryBatch(inventoryUpdates)
 
     await fnbSalesMovementService.logDeltas(
       inventoryUpdates.map(({ itemId, delta }) => ({ itemId, delta })),
@@ -939,28 +848,7 @@ export const upsertClientFnbOrderItem = async (req: Request, res: Response, next
 
     // Update inventory
     if (item.inventory && delta !== 0) {
-      const newInventoryQuantity = item.inventory.quantity - delta
-      if (isVariant) {
-        await fnbMenuItemService.updateMenuItem(itemId, {
-          inventory: {
-            ...item.inventory,
-            quantity: newInventoryQuantity,
-            lastUpdated: new Date()
-          },
-          updatedAt: new Date()
-        })
-      } else {
-        await databaseService.fnbMenu.updateOne(
-          { _id: new ObjectId(itemId) },
-          {
-            $set: {
-              'inventory.quantity': newInventoryQuantity,
-              'inventory.lastUpdated': new Date(),
-              updatedAt: new Date()
-            }
-          }
-        )
-      }
+      await applyFnbOrderInventoryDelta(itemId, delta, isVariant, item.name)
     }
 
     if (delta !== 0) {

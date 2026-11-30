@@ -4,6 +4,7 @@ import { usersServices } from '~/services/users.services'
 import { verifyToken } from '~/utils/jwt'
 import databaseService from '~/services/database.service'
 import { getDeviceAuthorizationEnabled } from '~/services/roomDeviceAuthorization.config'
+import { Db } from 'mongodb'
 
 // Management and personal rooms must never depend on the device switch.
 export const managementAuthEnabled = (_socket?: Socket) => true
@@ -22,9 +23,9 @@ export const canJoinRoom = (socket: Socket, room: unknown): room is string => {
   return true
 }
 
-export const installManagementAuth = (io: Server) => {
+export const installManagementAuth = (io: Server, db: Pick<Db, 'collection'> = databaseService.roomDeviceAuthorizationStore) => {
   io.use(async (socket, next) => {
-    try { socket.data.deviceAuthEnabled = await getDeviceAuthorizationEnabled(databaseService.roomDeviceAuthorizationStore) }
+    try { socket.data.deviceAuthEnabled = await getDeviceAuthorizationEnabled(db) }
     catch { return next(new Error('Unauthorized')) }
     if (!managementAuthEnabled(socket)) return next()
     const token = socket.handshake.auth?.token

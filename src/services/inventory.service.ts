@@ -15,33 +15,28 @@ class InventoryService {
       })
     }
 
-    const currentQuantity = item.inventory.quantity
-    let newQuantity = currentQuantity
-
-    if (operation === 'add') {
-      newQuantity = currentQuantity + quantity
-    } else if (operation === 'subtract') {
-      if (currentQuantity < quantity) {
-        throw new ErrorWithStatus({
-          message: 'Insufficient stock',
-          status: HTTP_STATUS_CODE.CONFLICT
-        })
-      }
-      newQuantity = currentQuantity - quantity
-    }
-
     const result = await databaseService.fnbMenu.findOneAndUpdate(
-      { _id: new ObjectId(itemId) },
       {
+        _id: new ObjectId(itemId),
+        inventory: { $type: 'object' },
+        ...(operation === 'subtract' ? { 'inventory.quantity': { $gte: quantity } } : {})
+      },
+      {
+        $inc: { 'inventory.quantity': operation === 'add' ? quantity : -quantity },
         $set: {
-          'inventory.quantity': newQuantity,
           'inventory.lastUpdated': new Date()
         }
       },
       { returnDocument: 'after' }
     )
 
-    return result
+    if (result) return result
+    const latest = await databaseService.fnbMenu.findOne({ _id: new ObjectId(itemId) })
+    if (!latest) return null
+    if (!latest.inventory) {
+      throw new ErrorWithStatus({ message: 'Item has no inventory', status: HTTP_STATUS_CODE.BAD_REQUEST })
+    }
+    throw new ErrorWithStatus({ message: 'Insufficient stock', status: HTTP_STATUS_CODE.CONFLICT })
   }
 
   async checkLowStock(): Promise<FnbMenu[]> {

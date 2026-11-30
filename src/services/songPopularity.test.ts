@@ -7,6 +7,7 @@ jest.mock('./redis.service', () => ({
   __esModule: true,
   default: {
     lpop: jest.fn(),
+    eval: jest.fn(),
     lrange: jest.fn(),
     pipeline: jest.fn(),
     set: jest.fn(),
@@ -150,10 +151,9 @@ describe('song popularity', () => {
 
   it('increments only after a queued song becomes now playing', async () => {
     const next = song('video-1')
-    const pipeline = { set: jest.fn(), expire: jest.fn(), exec: jest.fn().mockResolvedValue([]) }
-    ;(redis.lpop as jest.Mock).mockResolvedValueOnce(JSON.stringify(next)).mockResolvedValueOnce(null)
-    ;(redis.lrange as jest.Mock).mockResolvedValue([])
-    ;(redis.pipeline as jest.Mock).mockReturnValue(pipeline)
+    ;(redis.get as jest.Mock).mockResolvedValue(null)
+    ;(redis.eval as jest.Mock).mockResolvedValueOnce([1, JSON.stringify({ ...next, playback_id: 'one' }), []])
+      .mockResolvedValueOnce(1).mockResolvedValueOnce([1, '', []])
     jest.spyOn(songService, 'getSavedSongsByVideoIds').mockResolvedValue({})
     jest.spyOn(songService, 'upsertSong').mockResolvedValue(next as any)
     const record = jest.spyOn(songService, 'recordPlayback').mockResolvedValue(undefined)
@@ -166,9 +166,9 @@ describe('song popularity', () => {
 
   it('increments when a queued song is chosen, but not for an invalid index', async () => {
     const chosen = song('chosen')
-    ;(redis.lrange as jest.Mock).mockResolvedValue([JSON.stringify(chosen)])
-    ;(redis.del as jest.Mock).mockResolvedValue(1)
-    ;(redis.set as jest.Mock).mockResolvedValue('OK')
+    ;(redis.get as jest.Mock).mockResolvedValue(null)
+    ;(redis.eval as jest.Mock).mockResolvedValueOnce([1, JSON.stringify({ ...chosen, playback_id: 'two' }), []])
+      .mockResolvedValueOnce(1).mockResolvedValueOnce([0])
     jest.spyOn(songService, 'getSavedSongsByVideoIds').mockResolvedValue({})
     jest.spyOn(songService, 'upsertSong').mockResolvedValue(chosen as any)
     const record = jest.spyOn(songService, 'recordPlayback').mockResolvedValue(undefined)

@@ -9,7 +9,7 @@ import { installDeviceAuth, mutateDeviceSlot } from './deviceAuth'
 import { RoomSocket } from './room.socket'
 
 jest.mock('~/services/users.services', () => ({ usersServices: { getUserById: jest.fn(async () => ({ role: 'staff' })) } }))
-jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { set: jest.fn(), get: jest.fn(), del: jest.fn() } }))
+jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { set: jest.fn(), get: jest.fn(), del: jest.fn(), multi: () => { const transaction: any = { set: () => transaction, exec: async () => [] }; return transaction } } }))
 jest.mock('~/services/roomMusic.service', () => ({ roomMusicServices: { getNowPlaying: jest.fn(), getSongsInQueue: jest.fn(async () => []), sendNotificationToAdmin: jest.fn() }, roomMusicEventEmitter: new (require('events').EventEmitter)() }))
 jest.mock('~/services/songPruneJob.service', () => ({ songPruneJobEventEmitter: new (require('events').EventEmitter)() }))
 jest.mock('~/services/room.service', () => ({ roomEventEmitter: new (require('events').EventEmitter)() }))
@@ -17,7 +17,8 @@ jest.mock('~/services/roomDevicePresence.service', () => ({ roomDevicePresenceSe
 jest.mock('~/services/song.service', () => ({ songService: { getSavedSongsByVideoIds: jest.fn(async () => ({})) } }))
 const WebSocket = require('ws')
 const clients: any[] = []
-const db: any = { collection: (name: string) => name === 'rooms' ? { findOne: async ({ roomId }: any) => roomId === 1 || roomId === 2 ? { _id: `id${roomId}` } : null } : {} }
+let enabled = true
+const db: any = { collection: (name: string) => name === 'rooms' ? { findOne: async ({ roomId }: any) => roomId === 1 || roomId === 2 ? { _id: `id${roomId}` } : null } : { findOne: async () => ({ enabled }) } }
 let active = true
 let io: Server, url: string
 const observed: Array<{ id: string; event: string; payload: any }> = []
@@ -40,7 +41,7 @@ beforeAll(async () => {
   jest.spyOn(console, 'log').mockImplementation(() => {})
   jest.spyOn(RoomDeviceAuthorizationFoundation.prototype, 'verify').mockImplementation(async (id, type, proof) => active && id === 'id1' && ((type === 'control' && proof === 'good') || (type === 'video' && proof === 'video-good')))
   const http = createServer(); io = new Server(http)
-  installManagementAuth(io); installDeviceAuth(io, db); RoomSocket(io)
+  installManagementAuth(io, db); installDeviceAuth(io, db); RoomSocket(io)
   io.on('connection', socket => {
     for (const event of ['command', 'adjustVolume', 'get_video_state', 'play_song', 'next_song', 'clear_room_data', 'remove_current_song', 'send_notification', 'video_ready', 'time_update', 'sync_time', 'check_now_playing', 'song_ended', 'video_event', 'future_room_event']) {
       socket.on(event, payload => observed.push({ id: socket.id, event, payload }))
@@ -130,6 +131,7 @@ test('handshake verification racing a slot mutation cannot join', async () => {
   await expect(pending).rejects.toThrow('Unauthorized')
 })
 test('flag off preserves legacy room query and event behavior', async () => {
+  enabled = false
   delete process.env.SOCKET_DEVICE_AUTH
   const legacy = await connect({ roomId: '1' })
   expect(io.sockets.sockets.get(legacy.id)!.rooms.has('1')).toBe(true)

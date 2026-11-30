@@ -12,7 +12,7 @@ test('shared attempt, answer retries, snapshot, deadline and idempotent claim', 
     const db = client.db('quiz_test'), room = new ObjectId(), schedule = new ObjectId(), item = new ObjectId()
     await db.collection('fnb_menu_item').insertOne({ _id: item, name: 'Tea', isActive: true })
     await db.collection('rooms').insertOne({ _id: room, roomId: 1, roomName: 'Room 1' })
-    await db.collection('room_schedules').insertOne({ _id: schedule, roomId: room, status: 'in use', startTime: new Date(Date.now()-60000), endTime: new Date(Date.now()-1000) })
+    await db.collection('room_schedules').insertOne({ _id: schedule, roomId: room, status: 'in use', giftEnabled: true, startTime: new Date(Date.now()-60000), endTime: new Date(Date.now()-1000) })
     const pass: any = (req: any, _res: any, next: any) => { req.decoded_authorization = { user_id: '507f1f77bcf86cd799439012' }; next() }
     const app = express().use(express.json()).use('/quiz', createQuizRouter(db, pass, pass, async (_req, id) => id === room.toString()))
     const campaign = { title: 'Quiz', description: '', iconUrl: 'https://example.com/a.gif', enabled: true, startsAt: new Date(Date.now()-10000).toISOString(), endsAt: new Date(Date.now()+60000).toISOString(), questionCount: 1, durationSeconds: 30, revealSeconds: 0, questions: [{ text: 'Q', options: ['A','B'], correctIndex: 1 }], rewardTiers: [{ minScore: 1, items: [{ menuItemId: item.toHexString(), quantity: 2 }] }] }
@@ -62,7 +62,7 @@ test('shared attempt, answer retries, snapshot, deadline and idempotent claim', 
     expect((await request(app).get('/quiz/results?limit=0')).status).toBe(400)
     const second = new ObjectId()
     await db.collection('room_schedules').updateOne({ _id: schedule }, { $set: { status: 'finished' } })
-    await db.collection('room_schedules').insertOne({ _id: second, roomId: room, status: 'in use', startTime: new Date(Date.now()-500), endTime: new Date(Date.now()+60000) })
+    await db.collection('room_schedules').insertOne({ _id: second, roomId: room, status: 'in use', giftEnabled: true, startTime: new Date(Date.now()-500), endTime: new Date(Date.now()+60000) })
     expect((await request(app).post('/quiz/rooms/1/start')).status).toBe(200)
     await db.collection('quiz_attempts').updateOne({ _id: second }, { $set: { deadline: new Date(Date.now()-1000) } })
     const expiredList = await request(app).get('/quiz/results')

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { Server, Socket } from 'socket.io'
+import { randomUUID } from 'crypto'
 import redis from '~/services/redis.service'
 import { roomMusicServices, roomMusicEventEmitter } from '~/services/roomMusic.service'
 import { songPruneJobEventEmitter } from '~/services/songPruneJob.service'
@@ -23,6 +24,7 @@ interface VideoEventPayload {
 // Thêm interface cho cấu trúc now playing mới
 interface NowPlayingData {
   video_id: string
+  playback_id: string
   title: string
   thumbnail: string
   author: string
@@ -245,6 +247,7 @@ export const RoomSocket = (io: Server) => {
           const media = (await songService.getSavedSongsByVideoIds([payload.videoId]))[payload.videoId]
           const nowPlaying: NowPlayingData = {
             video_id: payload.videoId,
+            playback_id: randomUUID(),
             title: payload.title,
             thumbnail: payload.thumbnail,
             author: payload.author,
@@ -257,7 +260,8 @@ export const RoomSocket = (io: Server) => {
           }
 
           // Lưu trạng thái mới vào Redis
-          await redis.set(`room_${roomId}_now_playing`, JSON.stringify(nowPlaying))
+          await redis.multi().set(`room_${roomId}_now_playing`, JSON.stringify(nowPlaying))
+            .set(`room_${roomId}_current_time`, '0').set(`room_${roomId}_playback`, 'play').exec()
 
           // Phát sự kiện play_song tới tất cả client trong room
           io.to(roomId).emit('play_song', nowPlaying)
@@ -275,32 +279,28 @@ export const RoomSocket = (io: Server) => {
       }
     )
 
-    // Xử lý sự kiện song_ended.
-    // Bài vừa hết vẫn còn trong now_playing — chỉ bỏ qua khi queue còn bài
-    // (control sẽ gọi play-next). Queue trống thì xóa và báo client về màn chờ.
-    socket.on('song_ended', async ({ roomId, videoId }: { roomId: string; videoId?: string }) => {
+    // Legacy or stale ended messages must never consume a newer playback.
+    socket.on('song_ended', async (payload: { roomId: string; videoId: string; playbackId: string }) => {
       try {
-        const queue = await roomMusicServices.getSongsInQueue(roomId)
-
-        if (queue.length > 0) {
-          return
+        if (!payload || !roomId || payload.roomId !== roomId || typeof payload.videoId !== 'string' || !payload.videoId ||
+          typeof payload.playbackId !== 'string' || !payload.playbackId) return
+        const { videoId, playbackId } = payload
+        const result = await roomMusicServices.advancePlayback(roomId, { videoId, playbackId })
+        if (!result.changed) return
+        if (result.nowPlaying) {
+          const current = await redis.get(`room_${roomId}_now_playing`)
+          if (!current || JSON.parse(current).playback_id !== result.nowPlaying.playback_id) return
+          io.to(roomId).emit('queue_updated', result.queue)
+          io.to(roomId).emit('video_event', { event: 'play', videoId: result.nowPlaying.video_id, currentTime: 0 })
+          io.to(roomId).emit('play_song', result.nowPlaying)
+        } else {
+          if (await redis.get(`room_${roomId}_now_playing`)) return
+          io.to(roomId).emit('queue_updated', result.queue)
+          io.to(roomId).emit('now_playing_cleared')
         }
-
-        const currentNowPlaying = await roomMusicServices.getNowPlaying(roomId)
-        // song_ended của nhạc chờ / video cũ không được xóa bài vừa play_song.
-        if (videoId && currentNowPlaying?.video_id && videoId !== currentNowPlaying.video_id) {
-          return
-        }
-
-        await Promise.all([
-          redis.del(`room_${roomId}_now_playing`),
-          redis.del(`room_${roomId}_current_time`),
-          redis.del(`room_${roomId}_playback`)
-        ])
-        io.to(roomId).emit('now_playing_cleared')
       } catch (error) {
-        console.error(`Failed to clear now playing state for room ${roomId}:`, error)
-        socket.emit('error', { message: 'Failed to clear now playing state', error })
+        console.error('Failed to advance ended song:', error)
+        socket.emit('error', { message: 'Failed to advance ended song', error })
       }
     })
 
@@ -317,8 +317,7 @@ export const RoomSocket = (io: Server) => {
           io.to(roomId).emit('now_playing', nowPlaying)
         } else if (!currentNowPlaying && queue.length === 0) {
           // Chỉ xóa now_playing khi không còn bài hát nào trong hàng đợi và không có bài đang phát
-          await redis.del(`room_${roomId}_now_playing`)
-          io.to(roomId).emit('now_playing_cleared')
+          // A non-atomic idle check cannot justify deleting a newer playback.
         }
       } catch (error) {
         console.error('Error handling next song:', error)
@@ -413,37 +412,8 @@ export const RoomSocket = (io: Server) => {
     })
 
     // Thêm handler cho việc xóa bài hát hiện tại
-    socket.on('remove_current_song', async ({ roomId }) => {
-      try {
-        const currentNowPlaying = await roomMusicServices.getNowPlaying(roomId)
-
-        if (!currentNowPlaying) {
-          socket.emit('info', { message: 'Không có bài hát nào đang phát' })
-          return
-        }
-
-        // Xóa bài hát hiện tại
-        await redis.del(`room_${roomId}_now_playing`)
-        await redis.del(`room_${roomId}_current_time`)
-        await redis.del(`room_${roomId}_playback`)
-
-        // Thông báo cho tất cả client trong room
-        io.to(roomId).emit('now_playing_cleared')
-
-        // Kiểm tra queue và phát bài tiếp theo nếu có
-        const queue = await roomMusicServices.getSongsInQueue(roomId)
-        if (queue && queue.length > 0) {
-          io.to(roomId).emit('next_song')
-          const nowPlaying = await roomMusicServices.getNowPlaying(roomId)
-          io.to(roomId).emit('now_playing', nowPlaying)
-        }
-
-        console.log(`Đã xóa bài hát hiện tại của room ${roomId}`)
-      } catch (error) {
-        console.error(`Lỗi khi xóa bài hát hiện tại của room ${roomId}:`, error)
-        socket.emit('error', { message: 'Không thể xóa bài hát hiện tại', error })
-      }
-    })
+    // Legacy controls send this before HTTP next; without an identity it cannot safely delete.
+    socket.on('remove_current_song', () => {})
 
     // adding notification
     // example: if client tap a ring icon, then send notification to room by index.

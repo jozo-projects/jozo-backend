@@ -9,6 +9,10 @@ import { verifyToken } from '~/utils/jwt'
 import { invalidateLegacyDeviceSockets, mutateDeviceSlot } from '~/sockets/deviceAuth'
 import { deviceAuthorizationChanged } from '~/services/roomDeviceAuthorization.events'
 import { getDeviceAuthorizationEnabled, setDeviceAuthorizationEnabled } from '~/services/roomDeviceAuthorization.config'
+import redis from '~/services/redis.service'
+import { getRoomSelectionPinHash, setRoomSelectionPin, verifyRoomSelectionPin } from '~/services/roomSelectionPin'
+import { ErrorWithStatus } from '~/models/Error'
+import { wrapRequestHandler } from '~/utils/handlers'
 
 export const requireManagementAccessToken: RequestHandler = async (req, res, next) => {
   const match = /^Bearer ([^\s]+)$/.exec(req.get('Authorization') || '')
@@ -91,6 +95,62 @@ export function createRoomDeviceAuthorizationRouter(
     res.set('Cache-Control', 'no-store')
     next()
   })
+  // Development HTTP is restricted to a direct loopback connection, never a forwarded request.
+  const isLocalPinHttp = (req: import('express').Request, emulator = false) =>
+    process.env.NODE_ENV !== 'production' && process.env.ROOM_SELECTION_LOCAL_HTTP === '1' &&
+    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') &&
+    (emulator ? /^(localhost|127\.0\.0\.1|\[::1\]|10\.0\.2\.2)(?::\d+)?$/i : /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i).test(req.get('host') || '') &&
+    !req.get('forwarded') && !req.get('x-forwarded-for') && !req.get('x-forwarded-host') && !req.get('x-forwarded-proto')
+  // This quota is global across replicas and counts every attempt, including successes.
+  // A shared quota prevents attackers bypassing a weak PIN by rotating source IPs.
+  router.post('/permitted-rooms', async (req, res) => {
+    const proxy = process.env.ROOM_SELECTION_HTTPS_PROXY
+    const secure = Boolean((req.socket as import('tls').TLSSocket).encrypted) ||
+      Boolean(proxy && req.socket.remoteAddress === proxy && req.get('X-Forwarded-Proto') === 'https') || isLocalPinHttp(req, true)
+    if (!secure) return res.status(403).json({ error: 'HTTPS_REQUIRED' })
+    let configured: string | null
+    try { configured = await getRoomSelectionPinHash(db) }
+    catch { return res.status(503).json({ error: 'PIN_UNAVAILABLE' }) }
+    if (!configured) return res.status(503).json({ error: 'PIN_UNAVAILABLE' })
+    try {
+      if (redis.status !== 'ready') throw new Error('limiter unavailable')
+      const result = await redis.eval(
+        "local n = redis.call('INCR', KEYS[1]); if n == 1 then redis.call('EXPIRE', KEYS[1], 900) end; return {n, redis.call('TTL', KEYS[1])}",
+        1, 'room_selection_pin_attempts:v1'
+      ) as number[]
+      if (!Array.isArray(result) || !Number.isInteger(result[0]) || !Number.isInteger(result[1]) || result[1] < 0) throw new Error('limiter unavailable')
+      if (result[0] > 5) {
+        const retryAfterSeconds = Math.max(1, result[1])
+        return res.set('Retry-After', String(retryAfterSeconds)).status(429).json({ error: 'RATE_LIMITED', retryAfterSeconds })
+      }
+    } catch { return res.status(503).json({ error: 'LIMITER_UNAVAILABLE' }) }
+    if (Object.keys(req.query).length || !req.body || typeof req.body !== 'object' || Array.isArray(req.body) ||
+      Object.keys(req.body).length !== 1 || typeof req.body.pin !== 'string' || !/^\d{4,6}$/.test(req.body.pin))
+      return res.status(400).json({ error: 'INVALID_INPUT' })
+    try {
+      if (!(await verifyRoomSelectionPin(req.body.pin, configured))) return res.status(401).json({ error: 'INVALID_PIN' })
+      if (await getRoomSelectionPinHash(db) !== configured) return res.status(401).json({ error: 'INVALID_PIN' })
+    } catch { return res.status(503).json({ error: 'PIN_UNAVAILABLE' }) }
+    try {
+      const rooms = await db.collection('rooms').find({ roomType: /^(small|medium|large)$/i }, { projection: { _id: 0, roomId: 1, roomName: 1 } }).sort({ roomId: 1 }).toArray()
+      return res.json({ rooms: rooms.map((room) => ({ roomId: room.roomId, roomName: room.roomName })) })
+    } catch { return res.status(503).json({ error: 'ROOMS_UNAVAILABLE' }) }
+  })
+  router.get('/admin/room-selection-pin', requireAdminAccessToken, wrapRequestHandler(async (_req, res) => {
+    try { return res.json({ configured: (await getRoomSelectionPinHash(db)) !== null }) }
+    catch { throw new ErrorWithStatus({ status: 503, code: 'PIN_UNAVAILABLE', message: 'Không thể tải cấu hình PIN. Vui lòng thử lại sau.' }) }
+  }))
+  router.put('/admin/room-selection-pin', requireAdminAccessToken, wrapRequestHandler(async (req, res) => {
+    const proxy = process.env.ROOM_SELECTION_HTTPS_PROXY
+    if (!(req.socket as import('tls').TLSSocket).encrypted &&
+      !(proxy && req.socket.remoteAddress === proxy && req.get('X-Forwarded-Proto') === 'https') && !isLocalPinHttp(req))
+      throw new ErrorWithStatus({ status: 403, code: 'HTTPS_REQUIRED', message: 'Cần kết nối HTTPS để thiết lập PIN chọn phòng.' })
+    if (Object.keys(req.query).length || !req.body || typeof req.body !== 'object' || Array.isArray(req.body) ||
+      Object.keys(req.body).length !== 1 || typeof req.body.pin !== 'string' || !/^\d{4,6}$/.test(req.body.pin))
+      throw new ErrorWithStatus({ status: 400, code: 'INVALID_INPUT', message: 'PIN phải gồm 4–6 chữ số.' })
+    try { await setRoomSelectionPin(db, req.body.pin); return res.json({ configured: true }) }
+    catch { throw new ErrorWithStatus({ status: 503, code: 'PIN_UNAVAILABLE', message: 'Không thể lưu PIN. Vui lòng kiểm tra lại trước khi thử lại.' }) }
+  }))
   router.get('/config', async (_req, res) => {
     try { return res.json({ enabled: await getDeviceAuthorizationEnabled(db) }) }
     catch { return res.status(503).json({ error: 'CONFIG_UNAVAILABLE' }) }
