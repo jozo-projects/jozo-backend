@@ -11,6 +11,7 @@ import databaseService from '~/services/database.service'
 import serverService from '~/services/server.service'
 
 import tvReleaseRouter from '~/routes/tvRelease.routes'
+import controlReleaseRouter from '~/routes/controlRelease.routes'
 import billRouter from '~/routes/bill.routes'
 import clientCoffeeSessionOrderRouter from '~/routes/clientCoffeeSessionOrder.routes'
 import clientCoffeeSessionRouter from '~/routes/clientCoffeeSession.routes'
@@ -161,6 +162,7 @@ app.use(
 
 // Các route
 app.use('/tv-release', tvReleaseRouter)
+app.use('/control-release', controlReleaseRouter)
 app.use('/users', usersRouter)
 app.use('/room-types', roomTypeRouter)
 app.use('/rooms', roomRouter)

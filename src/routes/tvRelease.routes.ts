@@ -22,9 +22,9 @@ export function parseTvRelease(raw?: string): Release | null {
   } catch { return null }
 }
 
-export function createTvReleaseRouter(db: Pick<Db, 'collection'>, adminAuth: RequestHandler = requireAdminAccessToken, publish = uploadTvRelease) {
+export function createTvReleaseRouter(db: Pick<Db, 'collection'>, adminAuth: RequestHandler = requireAdminAccessToken, publish = uploadTvRelease, collectionName: 'tv_release_config' | 'control_release_config' = 'tv_release_config') {
   const router = Router()
-  const collection = () => db.collection<Config>('tv_release_config')
+  const collection = () => db.collection<Config>(collectionName)
   const read = async (): Promise<{ enabled: boolean; release: Release | null; verified: boolean }> => {
     const doc = await collection().findOne({ _id: 'global' }, { readPreference: 'primary', maxTimeMS: 2000 })
     if (!doc) return { enabled: false, release: null, verified: false }

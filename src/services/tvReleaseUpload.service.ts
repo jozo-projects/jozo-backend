@@ -17,10 +17,11 @@ const failure = (status: number, message: string) => new TvReleaseUploadError(st
 const uncertain = 'Không xác nhận được kết quả. Kiểm tra trạng thái và lịch sử trước khi thử lại.'
 
 // The certificate fingerprint must be independently approved, never inferred from the uploaded APK.
-export async function uploadTvRelease(bytes: Buffer): Promise<TvRelease> {
-  const { JOZO_TV_SIGNING_CERT_SHA256: cert, JOZO_TV_R2_ENDPOINT: endpoint, JOZO_TV_R2_BUCKET: bucket,
+export async function uploadTvRelease(bytes: Buffer, target: 'tv' | 'control' = 'tv'): Promise<TvRelease> {
+  const { JOZO_TV_R2_ENDPOINT: endpoint, JOZO_TV_R2_BUCKET: bucket,
     JOZO_TV_R2_ACCESS_KEY_ID: accessKeyId, JOZO_TV_R2_SECRET_ACCESS_KEY: secretAccessKey,
     JOZO_TV_R2_PUBLIC_BASE_URL: base, JOZO_TV_APKSIGNER: apksigner, JOZO_TV_AAPT: aapt } = process.env
+  const cert = target === 'control' ? process.env.JOZO_CONTROL_SIGNING_CERT_SHA256 : process.env.JOZO_TV_SIGNING_CERT_SHA256
   if (!bytes.length || bytes.length > maxSize) throw failure(400, 'Kích thước APK không hợp lệ (tối đa 200 MiB).')
   if (!cert || !/^[a-fA-F0-9]{64}$/.test(cert) || !endpoint || bucket !== 'jozo-tv-releases' || !accessKeyId || !secretAccessKey || !base || !apksigner || !aapt) throw failure(503, 'Cấu hình phát hành TV chưa đầy đủ hoặc không hợp lệ. Liên hệ quản trị hệ thống.')
   let ep: URL; let publicBase: URL
@@ -40,9 +41,10 @@ export async function uploadTvRelease(bytes: Buffer): Promise<TvRelease> {
     catch { throw failure(503, 'Không thể đọc thông tin APK. Kiểm tra tệp APK và công cụ Android trên máy chủ.') }
     const match = info.stdout.toString().match(/^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'/m)
     const versionCode = Number(match?.[2]); const versionName = match?.[3]
-    if (!match || match[1] !== 'com.jozo.tv' || !Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2100000000 || !versionName?.trim() || versionName.length > 100) throw failure(422, 'APK phải có package com.jozo.tv và thông tin phiên bản hợp lệ.')
+    const packageName = target === 'control' ? 'vn.jozo.control' : 'com.jozo.tv'
+    if (!match || match[1] !== packageName || !Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2100000000 || !versionName?.trim() || versionName.length > 100) throw failure(422, `APK phải có package ${packageName} và thông tin phiên bản hợp lệ.`)
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    const key = `apk/${versionCode}-${sha256}-${randomUUID()}.apk`
+    const key = `${target === 'control' ? 'control' : 'apk'}/${versionCode}-${sha256}-${randomUUID()}.apk`
     const client = new S3Client({ endpoint, region: 'auto', credentials: { accessKeyId, secretAccessKey } })
     try { await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: 'application/vnd.android.package-archive', ChecksumSHA256: Buffer.from(sha256, 'hex').toString('base64') })) } catch { throw failure(503, `Không xác nhận được tải APK lên kho lưu trữ. ${uncertain}`) } finally { client.destroy() }
     const apkUrl = new URL(key, publicBase).href

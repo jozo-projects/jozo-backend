@@ -281,6 +281,29 @@ describe('canonical checkout snapshot', () => {
     expect(databaseService.promotions.findOne).toHaveBeenCalledWith({ _id: promotionId })
   })
 
+  it('applies sing promotion only to room charges in preview and saved checkout', async () => {
+    jest.mocked(databaseService.promotions.findOne).mockResolvedValue({ name: 'Room 10%', appliesTo: 'sing', discountPercentage: 10 } as never)
+    const preview = await billService.getBill(scheduleId.toHexString(), end.toISOString(), PaymentMethod.Cash, promotionId.toHexString(), start.toISOString())
+    expect(preview.totalAmount).toBe(120000)
+    expect(preview).toEqual(expect.objectContaining({ promotionDiscountAmount: 10000 }))
+    expect(preview.items.find(item => item.sourceLineRef?.startsWith('room:'))).toMatchObject({ discountPercentage: 10 })
+    expect(preview.items.find(item => item.description === 'Coca')?.discountPercentage).toBeUndefined()
+    const saved = await billService.saveBillWithMembership(preview)
+    expect(saved.bill.totalAmount).toBe(120000)
+    expect(saved.bill).toEqual(expect.objectContaining({ promotionDiscountAmount: 10000 }))
+  })
+
+  it('uses unrounded room time for a sing discount before rounding the final total', async () => {
+    jest.mocked(databaseService.price.findOne).mockResolvedValue({
+      time_slots: [{ start: '00:00', end: '23:59', prices: [{ room_type: RoomType.Medium, price: 80000 }] }]
+    } as never)
+    jest.mocked(databaseService.promotions.findOne).mockResolvedValue({ name: 'Room 10%', appliesTo: 'sing', discountPercentage: 10 } as never)
+    const fourMinutesLater = new Date(start.getTime() + 4 * 60 * 1000)
+    const preview = await billService.getBill(scheduleId.toHexString(), fourMinutesLater.toISOString(), PaymentMethod.Cash, promotionId.toHexString(), start.toISOString())
+    expect(preview.promotionDiscountAmount).toBeCloseTo(533.333333)
+    expect(preview.totalAmount).toBe(34000)
+  })
+
   it('retains selected promotion identity through preview-to-save round trip', async () => {
     jest
       .mocked(databaseService.promotions.findOne)

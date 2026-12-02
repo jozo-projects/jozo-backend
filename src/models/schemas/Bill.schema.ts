@@ -55,6 +55,7 @@ export interface IBill {
   roomType?: RoomType | string
   items: IBillItem[]
   totalAmount: number
+  promotionDiscountAmount?: number
   giftDiscountAmount?: number
   /** Số tiền giảm từ membership tier (đã trừ vào totalAmount). */
   membershipDiscountAmount?: number

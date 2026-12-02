@@ -1194,7 +1194,7 @@ export class BillService {
         : activePromotion.appliesTo?.toLowerCase()
 
       // For all items
-      if (appliesTo === 'all') {
+      if (appliesTo === 'all' || appliesTo === 'sing') {
         shouldApplyPromotion = true
       }
       // For specific room
@@ -1220,6 +1220,7 @@ export class BillService {
         // Thêm thông tin promotion vào từng item để hiển thị (bỏ qua line 0đ quà tặng)
         for (let i = 0; i < timeSlotItems.length; i++) {
           if (timeSlotItems[i].price === 0 && timeSlotItems[i].totalPrice === 0) continue
+          if (appliesTo === 'sing' && !timeSlotItems[i].sourceLineRef?.startsWith('room:')) continue
           timeSlotItems[i].discountPercentage = activePromotion.discountPercentage
           timeSlotItems[i].discountName = activePromotion.name
         }
@@ -1240,7 +1241,10 @@ export class BillService {
 
     let discountAmount = 0
     if (activePromotion && shouldApplyPromotion) {
-      discountAmount = (subtotal * activePromotion.discountPercentage) / 100
+      const promotionSubtotal = timeSlotItems.reduce(
+        (sum, item) => sum + (item.discountName === activePromotion.name ? item.totalPrice : 0), 0
+      )
+      discountAmount = (promotionSubtotal * activePromotion.discountPercentage) / 100
     }
 
     // Membership: 1 nguồn duy nhất — phone request hoặc schedule.customerPhone
@@ -1323,6 +1327,7 @@ export class BillService {
         grossAmount: Math.round(item.totalPrice)
       })),
       totalAmount, // ĐÃ SỬA: tổng tiền đã trừ discount
+      promotionDiscountAmount: activePromotion ? discountAmount : undefined,
       giftDiscountAmount: giftDiscountAmount > 0 ? giftDiscountAmount : undefined,
       membershipDiscountAmount: membershipDiscountAmount > 0 ? membershipDiscountAmount : undefined,
       membership: membershipInfo,
@@ -2161,7 +2166,8 @@ export class BillService {
         subtotalAmount += rawTotal
       })
 
-      const discountAmount = (subtotalAmount * bill.activePromotion.discountPercentage) / 100
+      const discountAmount = bill.promotionDiscountAmount ??
+        (bill.activePromotion.appliesTo === 'all' ? (subtotalAmount * bill.activePromotion.discountPercentage) / 100 : undefined)
 
       printer.tableCustom([
         { text: 'Tong tien hang', width: 0.45, align: 'left' },
@@ -2170,7 +2176,7 @@ export class BillService {
         { text: `${subtotalAmount.toLocaleString('vi-VN')}`, width: 0.2, align: 'right' }
       ])
 
-      printer.tableCustom([
+      if (discountAmount !== undefined) printer.tableCustom([
         { text: `Discount ${bill.activePromotion.discountPercentage}%`, width: 0.45, align: 'left' },
         { text: '', width: 0.15, align: 'center' },
         { text: '', width: 0.2, align: 'right' },
