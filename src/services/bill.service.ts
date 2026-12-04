@@ -1934,6 +1934,9 @@ export class BillService {
   // Tạo nội dung hóa đơn dạng text
   public async getBillText(bill: IBill): Promise<string> {
     const room = await databaseService.rooms.findOne({ _id: new ObjectId(bill.roomId) })
+    const schedule = bill.roomType ? null : await databaseService.roomSchedule.findOne({ _id: new ObjectId(bill.scheduleId) })
+    const roomType = String(bill.roomType ?? schedule?.roomType ?? '').trim().toLowerCase()
+    const printedRoomLabel: Record<string, string> = { small: 'Box S', medium: 'Box S', large: 'Box L', dorm: 'Dorm' }
     const printer = new TextPrinter()
 
     printer
@@ -2019,7 +2022,8 @@ export class BillService {
       // Xử lý đặc biệt cho phí dịch vụ thu âm
       if (description.includes('Phi dich vu thu am')) {
         // Tách description thành tên dịch vụ và thời gian
-        const [serviceName, timeRange] = description.split('\n')
+        const [originalServiceName, timeRange] = description.split('\n')
+        const serviceName = printedRoomLabel[roomType] ?? originalServiceName
         const timeStr = timeRange || ''
 
         // Định dạng số tiền để hiển thị gọn hơn

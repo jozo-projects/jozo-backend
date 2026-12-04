@@ -111,6 +111,36 @@ beforeEach(() => {
   })
 })
 
+describe('printed room service label', () => {
+  it.each([
+    [RoomType.Small, 'Box S'],
+    [RoomType.Medium, 'Box S'],
+    [RoomType.Large, 'Box L'],
+    [RoomType.Dorm, 'Dorm']
+  ])('prints %s as %s without changing the bill', async (roomType, label) => {
+    const bill = payload({ roomType, items: [{ description: 'Phi dich vu thu am\n(10:00-11:00)', price: 100000, quantity: 1 }, { description: 'Coca', price: 15000, quantity: 2 }] })
+    const before = structuredClone(bill.items)
+    const text = await billService.getBillText(bill)
+    expect(text).toContain(label)
+    expect(text).toContain('(10:00-11:00)')
+    expect(text).toContain('Coca')
+    expect(text).not.toContain('Phi dich vu thu am')
+    expect(bill.items).toEqual(before)
+  })
+
+  it('uses the schedule snapshot for a legacy bill without a room type', async () => {
+    jest.mocked(databaseService.roomSchedule.findOne).mockResolvedValueOnce({ ...schedule, roomType: RoomType.Large } as never)
+    const text = await billService.getBillText(payload())
+    expect(text).toContain('Box L')
+  })
+
+  it('keeps the original label if the room type is unavailable', async () => {
+    jest.mocked(databaseService.roomSchedule.findOne).mockResolvedValueOnce(null)
+    const text = await billService.getBillText(payload())
+    expect(text).toContain('Phi dich vu thu am')
+  })
+})
+
 describe('canonical checkout snapshot', () => {
   afterEach(() => jest.restoreAllMocks())
   it('includes a confirmed quiz gift as a zero-price canonical bill line', async () => {

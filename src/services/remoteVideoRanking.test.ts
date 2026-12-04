@@ -1,6 +1,17 @@
 import { rankRemoteVideos } from './remoteVideoRanking'
 
 describe('remote video ranking', () => {
+  it.each([
+    ['봄날', 'BTS - 봄날 (Spring Day)'],
+    ['夜曲', '周杰倫 - 夜曲 (Official MV)'],
+    ['รัก', 'เพลง รัก (Official MV)']
+  ])('retains matching Unicode titles for %s', (query, title) => {
+    const videos = [
+      { video_id: 'match', title, author: 'Artist', views: 1000, is_saved: false },
+      { video_id: 'unrelated', title: 'Other music', author: 'Artist', views: 9000, is_saved: false }
+    ]
+    expect(rankRemoteVideos(videos, `${query} music`, 5).map((video) => video.video_id)).toEqual(['match'])
+  })
   it('respects provider order when exact matches have comparable views', () => {
     const videos = [
       { video_id: 'provider-first', title: 'Tháng Năm - SOOBIN', author: 'SOOBIN', views: 1000000, is_saved: false },

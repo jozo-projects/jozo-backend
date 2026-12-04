@@ -27,7 +27,7 @@ export function rankRemoteVideos<T extends RemoteCandidate>(videos: T[], query: 
         Boolean(phrase) &&
         title.split(/\s*[-|]\s*/).some((part) => {
           const segment = part
-            .replace(/[^a-z0-9\s]/g, ' ')
+            .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
             .replace(/\s+/g, ' ')
             .trim()
           return segment === phrase || segment.startsWith(`${phrase} `)

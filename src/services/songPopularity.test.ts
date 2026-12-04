@@ -22,6 +22,17 @@ const song = (video_id: string) => ({ video_id, title: 'Test song', author: 'Art
 describe('song popularity', () => {
   afterEach(() => jest.restoreAllMocks())
 
+  it.each(['봄날', '夜曲', 'รัก'])('uses Unicode title %s in local lookup and regex fallback', async (title) => {
+    const aggregate = jest.fn().mockReturnValue({ toArray: jest.fn().mockResolvedValue([]) })
+    jest.spyOn(databaseService, 'songs', 'get').mockReturnValue({ aggregate } as any)
+    await songService.searchSongs(`${title} music`, 5)
+    expect(aggregate).toHaveBeenCalledTimes(2)
+    expect(aggregate.mock.calls[0][0][0].$match.$text.$search).toBe(`"${title.normalize('NFD')}"`)
+    const alternatives = aggregate.mock.calls[1][0][0].$match.$or[0].$or
+    expect(alternatives[0].title_normalized.$regex.test(title.normalize('NFD'))).toBe(true)
+    expect(alternatives[2].title.$regex.test(title)).toBe(true)
+  })
+
   it('ranks exact song names before HLS and play count in Mongo before limiting', async () => {
     const aggregate = jest.fn().mockReturnValue({ toArray: jest.fn().mockResolvedValue([]) })
     jest.spyOn(databaseService, 'songs', 'get').mockReturnValue({ aggregate } as any)

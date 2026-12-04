@@ -93,7 +93,7 @@ class SongService {
   ): { match_score: number; is_phrase_match: boolean; recall: number; precision: number } {
     const normalizedKeyword = this.normalizeText(keyword)
     const keywordForSearch = normalizedKeyword
-      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim()
 
@@ -112,7 +112,7 @@ class SongService {
     const docText = `${titleNorm} ${authorNorm}`
     const docTokens = new Set([...this.tokenize(titleNorm), ...this.tokenize(authorNorm)])
 
-    const matched = effectiveTokens.filter((t) => docTokens.has(t)).length
+    const matched = effectiveTokens.filter((t) => docTokens.has(t) || (/[^\x00-\x7f]/.test(t) && docText.includes(t))).length
     const recall = matched / Math.max(effectiveTokens.length, 1)
     const precision = matched / Math.max(docTokens.size, 1)
     const lengthDiff = Math.abs(docTokens.size - effectiveTokens.length)
@@ -278,7 +278,7 @@ class SongService {
 
     const normalizedKeyword = this.normalizeText(clean)
     const keywordForSearch = normalizedKeyword
-      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim()
     if (!keywordForSearch) return []
@@ -386,8 +386,8 @@ class SongService {
               $or: [
                 { title_normalized: { $regex: rx } },
                 { author_normalized: { $regex: rx } },
-                { title: { $regex: rx } },
-                { author: { $regex: rx } }
+                { title: { $regex: new RegExp(rx.source.normalize('NFC'), 'i') } },
+                { author: { $regex: new RegExp(rx.source.normalize('NFC'), 'i') } }
               ]
             }))
           }
@@ -396,8 +396,8 @@ class SongService {
               $or: [
                 { title_normalized: { $regex: rx } },
                 { author_normalized: { $regex: rx } },
-                { title: { $regex: rx } },
-                { author: { $regex: rx } }
+                { title: { $regex: new RegExp(rx.source.normalize('NFC'), 'i') } },
+                { author: { $regex: new RegExp(rx.source.normalize('NFC'), 'i') } }
               ]
             }))
           }
