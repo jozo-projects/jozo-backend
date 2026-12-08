@@ -108,8 +108,8 @@ export const addRoomTypeValidator = (req: Request, res: Response, next: NextFunc
 
     const errors: Record<string, ValidationError> = {}
 
-    // Kiểm tra name (bắt buộc và phải là 1 trong 3 loại)
-    const validRoomTypes = ['Small', 'Medium', 'Large', 'Dorm']
+    // Kiểm tra name
+    const validRoomTypes = ['Small', 'Medium', 'Large', 'Dorm', 'board_game']
     if (!name) {
       errors.name = {
         type: 'field',
@@ -122,7 +122,7 @@ export const addRoomTypeValidator = (req: Request, res: Response, next: NextFunc
       errors.name = {
         type: 'field',
         value: name,
-        msg: 'Loại phòng phải là một trong: Small, Medium, Large hoặc Dorm',
+        msg: 'Loại phòng phải là một trong: Small, Medium, Large, Dorm hoặc board_game',
         path: 'name',
         location: 'formData'
       }

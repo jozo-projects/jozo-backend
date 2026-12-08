@@ -1066,6 +1066,20 @@ export class BillService {
     // Không tính line phòng khi chênh phút session = 0 (tránh overlap khung giá sinh sai ~1 phút / 0.02 giờ)
     const roomSlotsToCharge = sessionDurationMinutes > 0 ? applicableTimeSlots : []
 
+    if (String(effectiveRoomType).trim().toLowerCase() === RoomType.BoardGame && sessionDurationMinutes > 0) {
+      let coveredUntil = startTime.getTime()
+      for (const { slot, overlapStart, overlapEnd } of roomSlotsToCharge) {
+        const price = findPriceEntryByRoomType(slot.prices, effectiveRoomType)?.price
+        if (overlapStart.getTime() > coveredUntil || typeof price !== 'number' || !Number.isFinite(price) || price < 0) {
+          throw new ErrorWithStatus({ message: 'Không tìm thấy giá cho loại phòng board_game', status: HTTP_STATUS_CODE.BAD_REQUEST })
+        }
+        coveredUntil = Math.max(coveredUntil, overlapEnd.getTime())
+      }
+      if (coveredUntil < validatedEndTime.getTime()) {
+        throw new ErrorWithStatus({ message: 'Không tìm thấy giá cho loại phòng board_game', status: HTTP_STATUS_CODE.BAD_REQUEST })
+      }
+    }
+
     // Tính toán phí dịch vụ cho từng khung giờ riêng biệt
     for (const timeSlotInfo of roomSlotsToCharge) {
       const { slot, overlapStart, overlapEnd } = timeSlotInfo

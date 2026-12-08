@@ -11,6 +11,7 @@ export function roomTypeFieldToEnum(roomType: string | RoomType | undefined): Ro
   if (t === 'medium') return RoomType.Medium
   if (t === 'large') return RoomType.Large
   if (t === 'dorm') return RoomType.Dorm
+  if (t === 'board_game') return RoomType.BoardGame
   return null
 }
 

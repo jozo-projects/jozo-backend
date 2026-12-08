@@ -143,6 +143,21 @@ describe('printed room service label', () => {
 
 describe('canonical checkout snapshot', () => {
   afterEach(() => jest.restoreAllMocks())
+  it('charges the distinct board_game price, not Medium', async () => {
+    jest.mocked(databaseService.roomSchedule.findOne).mockResolvedValue({ ...schedule, roomType: RoomType.BoardGame } as never)
+    jest.mocked(databaseService.price.findOne).mockResolvedValue({ time_slots: [{ start: '00:00', end: '23:59', prices: [{ room_type: RoomType.Medium, price: 100000 }, { room_type: RoomType.BoardGame, price: 70000 }] }] } as never)
+    const bill = await billService.getBill(scheduleId.toString(), end.toISOString(), PaymentMethod.Cash, undefined, start.toISOString())
+    expect(bill.items).toEqual(expect.arrayContaining([expect.objectContaining({ price: 70000, quantity: 1 })]))
+  })
+  it.each([
+    [[{ start: '00:00', end: '23:59', prices: [{ room_type: RoomType.Medium, price: 100000 }] }]],
+    [[]],
+    [[{ start: '10:00', end: '10:30', prices: [{ room_type: RoomType.BoardGame, price: 70000 }] }]]
+  ])('rejects missing board_game price or coverage', async (time_slots) => {
+    jest.mocked(databaseService.roomSchedule.findOne).mockResolvedValue({ ...schedule, roomType: RoomType.BoardGame } as never)
+    jest.mocked(databaseService.price.findOne).mockResolvedValue({ time_slots } as never)
+    await expect(billService.getBill(scheduleId.toString(), end.toISOString(), PaymentMethod.Cash, undefined, start.toISOString())).rejects.toThrow('board_game')
+  })
   it('includes a confirmed quiz gift as a zero-price canonical bill line', async () => {
     const baseline = await billService.getBill(scheduleId.toString(), end.toISOString(), PaymentMethod.Cash, undefined, start.toISOString())
     const quizGift = { attemptId: scheduleId.toHexString(), confirmedBy: new ObjectId().toHexString(), confirmedAt: end, items: [{ menuItemId: drinkId.toHexString(), name: 'Coca', quantity: 2 }] }

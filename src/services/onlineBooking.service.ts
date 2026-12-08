@@ -213,14 +213,15 @@ class OnlineBookingService {
 
     // Karaoke box: hardcode theo roomId. Dorm: chỉ các phòng có roomType dorm trên DB.
     const dormRooms = allRooms.filter((r) => roomTypeFieldToEnum(r.roomType) === RoomType.Dorm)
-    const karaokeRooms = allRooms.filter((r) => roomTypeFieldToEnum(r.roomType) !== RoomType.Dorm)
+    const karaokeRooms = allRooms.filter((r) => ![RoomType.Dorm, RoomType.BoardGame].includes(roomTypeFieldToEnum(r.roomType) as RoomType))
     const roomMapping: Record<RoomType, typeof allRooms> = {
       [RoomType.Small]: karaokeRooms.filter((r) => DEFAULT_SMALL_ROOM_IDS.has(r.roomId)),
       [RoomType.Medium]: karaokeRooms.filter(
         (r) => !DEFAULT_SMALL_ROOM_IDS.has(r.roomId) && !DEFAULT_LARGE_ROOM_IDS.has(r.roomId)
       ),
       [RoomType.Large]: karaokeRooms.filter((r) => DEFAULT_LARGE_ROOM_IDS.has(r.roomId)),
-      [RoomType.Dorm]: dormRooms
+      [RoomType.Dorm]: dormRooms,
+      [RoomType.BoardGame]: []
     }
 
     // 1. Tìm phòng có size đúng yêu cầu
@@ -249,7 +250,8 @@ class OnlineBookingService {
       [RoomType.Small]: [RoomType.Medium, RoomType.Large],
       [RoomType.Medium]: [RoomType.Large],
       [RoomType.Large]: [],
-      [RoomType.Dorm]: []
+      [RoomType.Dorm]: [],
+      [RoomType.BoardGame]: []
     }
 
     const upgradeOptions = upgradeMap[requestedSize]
@@ -316,9 +318,10 @@ class OnlineBookingService {
       let normalizedRoomType: RoomType
       try {
         normalizedRoomType = parseClientRoomTypeString(String(request.roomType))
+        if (normalizedRoomType === RoomType.BoardGame) throw new Error('Staff-only room type')
       } catch {
         throw new ErrorWithStatus({
-          message: `Loại phòng không hợp lệ. Chấp nhận: ${Object.values(RoomType).join(', ')} (hoặc dạng API: small, medium, large, dorm)`,
+          message: 'Loại phòng không hợp lệ. Chấp nhận: Small, Medium, Large, Dorm (hoặc dạng API: small, medium, large, dorm)',
           status: HTTP_STATUS_CODE.BAD_REQUEST
         })
       }

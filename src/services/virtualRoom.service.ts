@@ -95,6 +95,7 @@ class VirtualRoomService {
         const physicalRoom = await databaseService.rooms.findOne({
           _id: virtualRoom.physicalRoomId
         })
+        if (!physicalRoom || (requestedSize !== RoomType.BoardGame && roomTypeFieldToEnum(physicalRoom.roomType) === RoomType.BoardGame)) continue
 
         return {
           virtualRoom,
@@ -125,7 +126,8 @@ class VirtualRoomService {
       [RoomType.Small]: [RoomType.Medium, RoomType.Large],
       [RoomType.Medium]: [RoomType.Large],
       [RoomType.Large]: [],
-      [RoomType.Dorm]: []
+      [RoomType.Dorm]: [],
+      [RoomType.BoardGame]: []
     }
 
     const upgradeOptions = upgradeMap[requestedSize]
@@ -146,6 +148,7 @@ class VirtualRoomService {
           const physicalRoom = await databaseService.rooms.findOne({
             _id: virtualRoom.physicalRoomId
           })
+          if (!physicalRoom || roomTypeFieldToEnum(physicalRoom.roomType) === RoomType.BoardGame) continue
 
           return {
             virtualRoom,

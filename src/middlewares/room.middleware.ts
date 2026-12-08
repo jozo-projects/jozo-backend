@@ -163,7 +163,7 @@ export const addRoomValidator = (req: Request, res: Response, next: NextFunction
     }
 
     // Kiểm tra roomType
-    const validRoomTypes = ['Small', 'Medium', 'Large', 'Dorm']
+    const validRoomTypes = ['Small', 'Medium', 'Large', 'Dorm', 'board_game']
     if (!roomType) {
       errors.roomType = {
         type: 'field',
@@ -176,7 +176,7 @@ export const addRoomValidator = (req: Request, res: Response, next: NextFunction
       errors.roomType = {
         type: 'field',
         value: roomType,
-        msg: 'Loại phòng phải là một trong Small, Medium, Large hoặc Dorm',
+        msg: 'Loại phòng phải là một trong Small, Medium, Large, Dorm hoặc board_game',
         path: 'roomType',
         location: 'formData'
       }

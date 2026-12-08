@@ -23,7 +23,8 @@ export enum RoomType {
   Small = 'Small',
   Medium = 'Medium',
   Large = 'Large',
-  Dorm = 'Dorm'
+  Dorm = 'Dorm',
+  BoardGame = 'board_game'
 }
 
 export enum RoomSize {

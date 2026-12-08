@@ -12,9 +12,11 @@ describe('room service tags', () => {
   it('accepts missing tags for legacy callers and valid non-empty combinations', () => {
     expect(validateRoomServices(undefined)).toBeUndefined()
     expect(validateRoomServices(['gaming', 'singing'])).toEqual(['gaming', 'singing'])
+    expect(validateRoomServices(['board-game'])).toEqual(['board-game'])
+    expect(validateRoomServices(['singing', 'gaming', 'board-game'])).toEqual(['singing', 'gaming', 'board-game'])
   })
 
-  it.each([[], ['unknown'], ['singing', 'singing'], 'gaming', null])('rejects invalid tags %p', (value) => {
+  it.each([[], ['unknown'], ['singing', 'singing'], ['board-game', 'board-game'], 'gaming', null])('rejects invalid tags %p', (value) => {
     expect(() => validateRoomServices(value)).toThrow()
   })
 })
