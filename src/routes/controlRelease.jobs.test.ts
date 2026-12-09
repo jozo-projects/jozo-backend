@@ -5,6 +5,7 @@ import { MongoClient, Db } from 'mongodb'
 import { randomUUID } from 'crypto'
 import { createControlReleaseRouter } from './controlRelease.routes'
 import { DatabaseService } from '../services/database.service'
+import { TvReleaseUploadError } from '../services/tvReleaseUpload.service'
 
 const release = {
   versionCode: 7,
@@ -132,7 +133,6 @@ test('concurrent creation/attach runs only once; expiry fences a late worker and
 })
 
 test('invalid request and publisher failure have a durable specific error without publication', async () => {
-  const { TvReleaseUploadError } = await import('../services/tvReleaseUpload.service')
   const app = appFor(async () => {
       throw new TvReleaseUploadError(503, 'Cấu hình thiếu', 'RELEASE_CONFIG_INVALID')
     }),
