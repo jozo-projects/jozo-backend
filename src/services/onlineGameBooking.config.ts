@@ -13,6 +13,6 @@ export async function setOnlineGameBookingEnabled(db: Pick<Db, 'collection'>, en
   await db.collection<Config>(collectionName).updateOne({ _id: 'global' }, { $set: { enabled } }, { upsert: true })
 }
 export async function assertOnlineGameBookingAllowed(db: Pick<Db, 'collection'>, activity: string | undefined): Promise<void> {
-  if (activity === 'music-box') return
+  if (activity === 'music-box' || activity === 'board-game') return
   if (!(await getOnlineGameBookingEnabled(db))) throw new ErrorWithStatus({ message: 'Hiện tại Jozo tạm ngưng nhận đặt Nintendo online. Khách iu vui lòng chọn Music Box hoặc liên hệ Jozo nhé.', status: 409 })
 }

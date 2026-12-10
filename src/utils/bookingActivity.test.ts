@@ -1,6 +1,16 @@
 import { resolveBookingActivity } from './bookingActivity'
 
 describe('booking activity compatibility', () => {
+  it('identifies board_game independently of legacy karaoke note tags', () => {
+    expect(resolveBookingActivity('board_game')).toBe('board-game')
+    expect(resolveBookingActivity('BOARD_GAME', 'board-game', '[Nintendo Switch]')).toBe('board-game')
+  })
+  it('rejects mismatched board-game and karaoke/Nintendo activities', () => {
+    expect(() => resolveBookingActivity('board_game', 'nintendo-switch')).toThrow()
+    expect(() => resolveBookingActivity('board_game', 'music-box')).toThrow()
+    expect(() => resolveBookingActivity('Small', 'board-game')).toThrow()
+    expect(() => resolveBookingActivity('Dorm', 'board-game')).toThrow()
+  })
   it('always treats Dorm as Nintendo', () => {
     expect(resolveBookingActivity('Dorm', 'music-box', '[Music Box]')).toBe('nintendo-switch')
   })

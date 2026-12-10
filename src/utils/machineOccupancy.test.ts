@@ -1,6 +1,10 @@
 import { consumesMachineCapacity } from './machineOccupancy'
 
 describe('machine occupancy for existing schedules', () => {
+  it('does not count board_game rooms, including historical records without activity', () => {
+    expect(consumesMachineCapacity({ roomType: 'board_game' })).toBe(false)
+    expect(consumesMachineCapacity({ roomType: 'board_game', activityType: 'board-game', note: '[Nintendo Switch]' })).toBe(false)
+  })
   it('counts Dorm and Nintendo bookings, including legacy note tags', () => {
     expect(consumesMachineCapacity({ roomType: 'Dorm', activityType: 'music-box' })).toBe(true)
     expect(consumesMachineCapacity({ activityType: 'music-box-and-nintendo-switch' })).toBe(true)

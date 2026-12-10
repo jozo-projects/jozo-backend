@@ -73,7 +73,7 @@ export class RoomSchedule {
   cancellationSource?: 'staff' | 'customer' | 'system'
   cancellationReason?: string
   note?: string
-  activityType?: 'nintendo-switch' | 'music-box' | 'music-box-and-nintendo-switch'
+  activityType?: 'nintendo-switch' | 'music-box' | 'music-box-and-nintendo-switch' | 'board-game'
   source?: BookingSource
   giftEnabled?: boolean
   photoDisplayState?: PhotoDisplayState

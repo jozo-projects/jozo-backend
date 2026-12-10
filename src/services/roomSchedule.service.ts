@@ -880,6 +880,7 @@ class RoomScheduleService {
 
         // Chốt roomType riêng cho schedule theo size khách đặt
         newSchedule.roomType = roomType
+        if (roomType === RoomType.BoardGame) newSchedule.activityType = 'board-game'
 
         // Lưu trực tiếp vào database không qua hàm createSchedule
         await assertGameCapacity(newSchedule, databaseService.roomDeviceAuthorizationStore, databaseService.roomSchedule)
@@ -934,6 +935,8 @@ class RoomScheduleService {
         return RoomType.Large
       case 'dorm':
         return RoomType.Dorm
+      case 'board_game':
+        return RoomType.BoardGame
       default:
         throw new ErrorWithStatus({
           message: `Invalid room type: ${clientRoomType}`,
@@ -1039,6 +1042,7 @@ class RoomScheduleService {
 
         // Chốt roomType riêng cho schedule theo size khách đặt
         newSchedule.roomType = roomType
+        if (roomType === RoomType.BoardGame) newSchedule.activityType = 'board-game'
 
         // Lưu trực tiếp vào database không qua hàm createSchedule
         await assertGameCapacity(newSchedule, databaseService.roomDeviceAuthorizationStore, databaseService.roomSchedule)

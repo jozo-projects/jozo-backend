@@ -20,7 +20,7 @@ export interface IRoomScheduleRequestBody {
   updatedBy?: string
   cancellationReason?: string
   note?: string
-  activityType?: 'nintendo-switch' | 'music-box' | 'music-box-and-nintendo-switch'
+  activityType?: 'nintendo-switch' | 'music-box' | 'music-box-and-nintendo-switch' | 'board-game'
   source?: BookingSource
   paymentMethod?: string
   giftEnabled?: boolean

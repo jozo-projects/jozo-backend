@@ -59,7 +59,14 @@ class OnlineBookingService {
   /**
    * Parse thời gian với timezone Việt Nam
    */
-  private parseDateTimeWithTimezone(dateTimeStr: string): Date {
+  private parseDateTimeWithTimezone(dateTimeStr: string, roomType?: RoomType): Date {
+    // New Board Game bookings must preserve explicit offsets/UTC. Keep the
+    // historical karaoke/Dorm parser unchanged for this scoped rollout.
+    if (roomType === RoomType.BoardGame) {
+      return /(?:Z|[+-]\d{2}:?\d{2})$/i.test(dateTimeStr)
+        ? dayjs(dateTimeStr).toDate()
+        : dayjs.tz(dateTimeStr, 'Asia/Ho_Chi_Minh').toDate()
+    }
     let processedStr = dateTimeStr
 
     // Nếu không có timezone info, thêm timezone Việt Nam
@@ -121,8 +128,8 @@ class OnlineBookingService {
 
     try {
       // Parse thời gian với timezone Việt Nam
-      startTime = this.parseDateTimeWithTimezone(request.startTime)
-      endTime = this.parseDateTimeWithTimezone(request.endTime)
+      startTime = this.parseDateTimeWithTimezone(request.startTime, request.roomType)
+      endTime = this.parseDateTimeWithTimezone(request.endTime, request.roomType)
 
       // Kiểm tra xem có phải invalid date không
       if (isNaN(startTime.getTime()) || isNaN(endTime.getTime())) {
@@ -221,7 +228,7 @@ class OnlineBookingService {
       ),
       [RoomType.Large]: karaokeRooms.filter((r) => DEFAULT_LARGE_ROOM_IDS.has(r.roomId)),
       [RoomType.Dorm]: dormRooms,
-      [RoomType.BoardGame]: []
+      [RoomType.BoardGame]: allRooms.filter((r) => roomTypeFieldToEnum(r.roomType) === RoomType.BoardGame)
     }
 
     // 1. Tìm phòng có size đúng yêu cầu
@@ -308,6 +315,23 @@ class OnlineBookingService {
   /**
    * Tạo booking online với Virtual Room system
    */
+  async checkAvailability(roomType: string, start: string, end: string) {
+    let normalizedRoomType: RoomType
+    let startTime: Date
+    let endTime: Date
+    try {
+      normalizedRoomType = parseClientRoomTypeString(roomType)
+      startTime = this.parseDateTimeWithTimezone(start, normalizedRoomType)
+      endTime = this.parseDateTimeWithTimezone(end, normalizedRoomType)
+      if (!Number.isFinite(startTime.getTime()) || !Number.isFinite(endTime.getTime()) || endTime <= startTime) throw new Error('Invalid interval')
+    } catch {
+      throw new ErrorWithStatus({ message: 'Loại phòng hoặc thời gian không hợp lệ', status: HTTP_STATUS_CODE.BAD_REQUEST })
+    }
+    const result = await this.findAvailableRoomWithHardcode(normalizedRoomType, startTime, endTime)
+    // Advisory physical-room availability only; creation rechecks inside the lock.
+    return { success: true, roomType: normalizedRoomType, available: !!result, assignedRoomType: result?.assignedRoomType ?? null, upgraded: result?.upgraded ?? false }
+  }
+
   async createOnlineBooking(request: OnlineBookingRequest): Promise<any> {
     return withGameCapacityLock(databaseService.roomDeviceAuthorizationStore, () => this.createOnlineBookingLocked(request))
   }
@@ -318,10 +342,9 @@ class OnlineBookingService {
       let normalizedRoomType: RoomType
       try {
         normalizedRoomType = parseClientRoomTypeString(String(request.roomType))
-        if (normalizedRoomType === RoomType.BoardGame) throw new Error('Staff-only room type')
       } catch {
         throw new ErrorWithStatus({
-          message: 'Loại phòng không hợp lệ. Chấp nhận: Small, Medium, Large, Dorm (hoặc dạng API: small, medium, large, dorm)',
+          message: 'Loại phòng không hợp lệ. Chấp nhận: Small, Medium, Large, Dorm, board_game (hoặc dạng API: small, medium, large, dorm)',
           status: HTTP_STATUS_CODE.BAD_REQUEST
         })
       }
@@ -342,8 +365,8 @@ class OnlineBookingService {
       this.validateBookingRequest(requestWithType)
 
       // Parse dates từ request với timezone Việt Nam
-      const startTime = this.parseDateTimeWithTimezone(requestWithType.startTime)
-      const endTime = this.parseDateTimeWithTimezone(requestWithType.endTime)
+      const startTime = this.parseDateTimeWithTimezone(requestWithType.startTime, normalizedRoomType)
+      const endTime = this.parseDateTimeWithTimezone(requestWithType.endTime, normalizedRoomType)
 
       // Tìm phòng trống với hardcode logic
       const roomResult = await this.findAvailableRoomWithHardcode(normalizedRoomType, startTime, endTime)
@@ -502,6 +525,7 @@ class OnlineBookingService {
           originalRequest: roomResult.originalRequest,
           assignedRoomType: roomResult.assignedRoomType,
           upgraded: roomResult.upgraded,
+          activityType,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
           note: mergedNote,
@@ -523,6 +547,8 @@ class OnlineBookingService {
           originalRoomType: normalizedRoomType,
           actualRoomType: roomResult.assignedRoomType,
           upgraded: roomResult.upgraded,
+          roomType: normalizedRoomType,
+          activityType,
           queueSongs: []
         }
       }
@@ -605,6 +631,8 @@ class OnlineBookingService {
             customerEmail: schedule.customerEmail,
             originalRoomType: schedule.originalRoomType,
             actualRoomType: schedule.actualRoomType,
+            roomType: schedule.roomType,
+            activityType: schedule.activityType,
             upgraded: schedule.upgraded,
             queueSongs: schedule.queueSongs || [],
             // Thêm thông tin phòng và trạng thái cho frontend

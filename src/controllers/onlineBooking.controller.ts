@@ -161,7 +161,7 @@ export const checkRoomAvailability = async (req: Request, res: Response, next: N
   try {
     const { startTime, endTime, roomType } = req.query
 
-    if (!startTime || !endTime || !roomType) {
+    if (typeof startTime !== 'string' || typeof endTime !== 'string' || typeof roomType !== 'string' || !startTime || !endTime || !roomType) {
       return next(
         new ErrorWithStatus({
           message: 'Missing required query parameters: startTime, endTime, roomType',
@@ -170,13 +170,8 @@ export const checkRoomAvailability = async (req: Request, res: Response, next: N
       )
     }
 
-    // TODO: Implement room availability check
-    // This would be useful for frontend to check availability before booking
-
-    res.status(HTTP_STATUS_CODE.OK).json({
-      success: true,
-      message: 'Room availability check endpoint - to be implemented'
-    })
+    const result = await onlineBookingService.checkAvailability(roomType, startTime, endTime)
+    res.set('Cache-Control', 'no-store').status(HTTP_STATUS_CODE.OK).json(result)
   } catch (error) {
     next(error)
   }

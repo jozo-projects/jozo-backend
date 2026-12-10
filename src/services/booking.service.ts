@@ -486,6 +486,8 @@ class BookingService {
         return RoomType.Large
       case 'dorm':
         return RoomType.Dorm
+      case 'board_game':
+        return RoomType.BoardGame
       default:
         // If unknown, log it and throw error
         console.log('Unknown room type:', roomType)
