@@ -269,6 +269,9 @@ class RoomMusicServices {
       noCheckCertificates: true,
       forceIpv4: true,
       geoBypassCountry: 'VN',
+      // yt-dlp does not enable Node automatically, even when Node is installed.
+      // Explicitly enable it to solve YouTube signature/n challenges in the container.
+      jsRuntimes: 'node',
       extractorArgs: 'youtube:player_client=android,mweb',
       addHeader: [`User-Agent: ${UA}`, 'Referer: https://www.youtube.com/']
     } as any)) as any
