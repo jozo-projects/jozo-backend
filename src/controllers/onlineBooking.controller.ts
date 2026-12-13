@@ -26,6 +26,7 @@ export const createOnlineBooking = async (req: Request, res: Response, next: Nex
     }
 
     const bookingRequest = {
+      peopleCount: req.body.peopleCount,
       customerName,
       customerPhone,
       customerEmail,

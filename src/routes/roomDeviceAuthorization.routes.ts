@@ -205,7 +205,9 @@ export function createRoomDeviceAuthorizationRouter(
       if (!validProof(body.proof)) return { status: 400, data: { error: 'INVALID_INPUT' } }
       const v = await validate(body)
       if (v.error) return v.error
-      const request = await foundation.request(v.room!, v.type!, body.proof)
+      if (body.deviceName !== undefined && (typeof body.deviceName !== 'string' || !body.deviceName.trim() || body.deviceName.length > 120 || /[\u0000-\u001f\u007f]/.test(body.deviceName)))
+        return { status: 400, data: { error: 'INVALID_INPUT' } }
+      const request = await foundation.request(v.room!, v.type!, body.proof, body.deviceName?.trim())
       deviceAuthorizationChanged()
       return { data: request }
     })
@@ -238,7 +240,7 @@ export function createRoomDeviceAuthorizationRouter(
           { $match: { $expr: { $ne: ['$_id', { $arrayElemAt: ['$slots.active.id', 0] }] } } },
           { $sort: { createdAt: 1, _id: 1 } },
           { $limit: 1001 },
-          { $project: { _id: 0, id: '$_id', slot: 1, createdAt: 1, expiresAt: 1 } }
+          { $project: { _id: 0, id: '$_id', slot: 1, createdAt: 1, expiresAt: 1, deviceName: 1 } }
         ])
         .toArray()
       // A rejected TV polls every 7s. Show it only while seen recently; a
@@ -249,7 +251,7 @@ export function createRoomDeviceAuthorizationRouter(
           { $match: { status: 'rejected', slot: /:video$/, $expr: { $gt: ['$rejectedLastSeenAt', { $subtract: ['$$NOW', 30000] }] } } },
           { $sort: { createdAt: -1, _id: -1 } },
           { $limit: 1001 },
-          { $project: { _id: 0, id: '$_id', slot: 1, createdAt: 1, expiresAt: 1 } }
+          { $project: { _id: 0, id: '$_id', slot: 1, createdAt: 1, expiresAt: 1, deviceName: 1 } }
         ])
         .toArray()
       const active = await db
@@ -258,7 +260,7 @@ export function createRoomDeviceAuthorizationRouter(
           { $match: { active: { $ne: null } } },
           { $sort: { _id: 1 } },
           { $limit: 1001 },
-          { $project: { _id: 0, slot: '$_id', id: '$active.id' } }
+          { $project: { _id: 0, slot: '$_id', id: '$active.id', deviceName: '$active.deviceName' } }
         ])
         .toArray()
       const records = [...pending, ...active, ...rejected]

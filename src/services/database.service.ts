@@ -46,6 +46,7 @@ dotenv.config({ path: '.env.local', override: true })
 
 // Interface cho Client Booking
 interface IClientBooking {
+  peopleCount?: number
   _id?: string | ObjectId
   customer_name: string
   customer_phone: string

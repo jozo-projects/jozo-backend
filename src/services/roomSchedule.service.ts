@@ -1,4 +1,5 @@
 import { ObjectId, WithId } from 'mongodb'
+import { parsePeopleCount } from '~/utils/peopleCount'
 import { assertGameCapacity } from './gameCapacity'
 import { withGameCapacityLock } from './gameCapacityLock'
 import { planTimelineRelocation } from './timelineRelocation'
@@ -30,6 +31,7 @@ import {
 } from './room.service'
 
 type ClientBooking = {
+  peopleCount?: number
   _id?: string | ObjectId
   status: string
   room_type: string
@@ -316,6 +318,7 @@ class RoomScheduleService {
   }
 
   private async createScheduleLocked(schedule: IRoomScheduleRequestBody) {
+    const peopleCount = parsePeopleCount(schedule.peopleCount)
     // Validate và parse startTime, endTime dựa trên nghiệp vụ
     const { startTime, endTime } = this.validateScheduleTimes(schedule)
 
@@ -384,6 +387,7 @@ class RoomScheduleService {
       scheduleData.birthdayDraft = await birthdayBenefitService.prepareDraft(schedule.customerPhone, schedule.birthdayDraft, config.birthday, schedule.status === RoomScheduleStatus.Booked ? startTime : new Date())
     }
     scheduleData.activityType = resolveBookingActivity(String(scheduleData.roomType ?? ''), schedule.activityType, schedule.note)
+    if (peopleCount !== undefined) scheduleData.peopleCount = peopleCount
     await assertGameCapacity(scheduleData, databaseService.roomDeviceAuthorizationStore, databaseService.roomSchedule)
     const result = await databaseService.roomSchedule.insertOne(scheduleData)
     scheduleData._id = result.insertedId
@@ -569,6 +573,7 @@ class RoomScheduleService {
     if (schedule.customerName !== undefined) {
       updateData.customerName = schedule.customerName as string | undefined
     }
+    if (schedule.peopleCount !== undefined) updateData.peopleCount = parsePeopleCount(schedule.peopleCount)
     if (schedule.customerPhone !== undefined) {
       updateData.customerPhone = schedule.customerPhone as string | undefined
     }
@@ -880,6 +885,8 @@ class RoomScheduleService {
 
         // Chốt roomType riêng cho schedule theo size khách đặt
         newSchedule.roomType = roomType
+        const peopleCount = parsePeopleCount(booking.peopleCount)
+        if (peopleCount !== undefined) newSchedule.peopleCount = peopleCount
         if (roomType === RoomType.BoardGame) newSchedule.activityType = 'board-game'
 
         // Lưu trực tiếp vào database không qua hàm createSchedule
@@ -1042,6 +1049,8 @@ class RoomScheduleService {
 
         // Chốt roomType riêng cho schedule theo size khách đặt
         newSchedule.roomType = roomType
+        const peopleCount = parsePeopleCount(booking.peopleCount)
+        if (peopleCount !== undefined) newSchedule.peopleCount = peopleCount
         if (roomType === RoomType.BoardGame) newSchedule.activityType = 'board-game'
 
         // Lưu trực tiếp vào database không qua hàm createSchedule

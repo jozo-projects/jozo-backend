@@ -1,4 +1,5 @@
 import { ObjectId } from 'mongodb'
+import { parsePeopleCount } from '~/utils/peopleCount'
 import dayjs from 'dayjs'
 import timezone from 'dayjs/plugin/timezone'
 import utc from 'dayjs/plugin/utc'
@@ -31,6 +32,7 @@ dayjs.extend(utc)
 dayjs.extend(timezone)
 
 interface OnlineBookingRequest {
+  peopleCount?: number
   customerName: string
   customerPhone: string
   customerEmail?: string
@@ -337,6 +339,7 @@ class OnlineBookingService {
   }
 
   private async createOnlineBookingLocked(request: OnlineBookingRequest): Promise<any> {
+    request = { ...request, peopleCount: parsePeopleCount(request.peopleCount) }
     try {
       const event = request.eventEnabled ? prepareEvent(request.eventYoutubeVideoId, !!request.photoConsent, request.photoFiles ?? []) : { photos: [], youtubeVideoId: null }
       let normalizedRoomType: RoomType
@@ -419,6 +422,7 @@ class OnlineBookingService {
       newSchedule.customerName = requestWithType.customerName
       newSchedule.customerPhone = requestWithType.customerPhone
       newSchedule.customerEmail = requestWithType.customerEmail
+      if (requestWithType.peopleCount !== undefined) newSchedule.peopleCount = requestWithType.peopleCount
       // Chốt roomType theo size khách đặt — không đổi khi staff chuyển phòng vật lý sau này
       newSchedule.roomType = normalizedRoomType
       newSchedule.activityType = activityType
@@ -494,6 +498,7 @@ class OnlineBookingService {
         customerName: requestWithType.customerName,
         customerPhone: requestWithType.customerPhone,
         customerEmail: requestWithType.customerEmail,
+        peopleCount: requestWithType.peopleCount,
         startTime: startTime.toISOString(),
         endTime: endTime.toISOString(),
         note: mergedNote,
@@ -544,6 +549,7 @@ class OnlineBookingService {
           customerName: requestWithType.customerName,
           customerPhone: requestWithType.customerPhone,
           customerEmail: requestWithType.customerEmail,
+          peopleCount: requestWithType.peopleCount,
           originalRoomType: normalizedRoomType,
           actualRoomType: roomResult.assignedRoomType,
           upgraded: roomResult.upgraded,
@@ -625,6 +631,7 @@ class OnlineBookingService {
             updatedAt: schedule.updatedAt?.toISOString(),
             updatedBy: schedule.updatedBy,
             note: schedule.note,
+            peopleCount: schedule.peopleCount,
             source: schedule.source,
             customerName: schedule.customerName,
             customerPhone: schedule.customerPhone,

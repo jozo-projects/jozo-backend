@@ -77,6 +77,18 @@ it('handles owner, approval, conflict and sanitized inventory', async () => {
     ).body.status
   ).toBe('revoked')
 })
+it('retains device name in pending and approved inventory across reconnect requests', async () => {
+  const body = { roomId: 1, clientType: 'control', proof: proof(), deviceName: 'Samsung SM-X200' }
+  const created = await request(app).post('/requests').send(body).expect(200)
+  expect((await request(app).get('/admin')).body.pending[0].deviceName).toBe(body.deviceName)
+  await request(app).post('/admin/approve').send({ roomId: 1, clientType: 'control', id: created.body.id, expectedActiveId: null }).expect(200)
+  await request(app).post('/requests').send({ ...body, deviceName: undefined }).expect(200)
+  expect((await request(app).get('/admin')).body.active[0].deviceName).toBe(body.deviceName)
+  expect((await request(app).post('/status').send({ ...body, id: created.body.id })).body.status).toBe('approved')
+})
+it.each([123, {}, 'x'.repeat(121), 'bad\u0000name'])('rejects invalid device names', async (deviceName) => {
+  await request(app).post('/requests').send({ roomId: 1, clientType: 'control', proof: proof(), deviceName }).expect(400)
+})
 it('rejects malformed requests and unknown rooms', async () => {
   await request(app).post('/requests').send({ roomId: 1, clientType: 'video', proof: 'bad' }).expect(400)
   await request(app).post('/requests').send({ roomId: 999, clientType: 'video', proof: proof() }).expect(404)

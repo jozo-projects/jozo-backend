@@ -16,7 +16,7 @@ jest.mock('~/services/database.service', () => ({ __esModule: true, default: {
   get roomDeviceAuthorizationStore() { return db },
   getRevenueLedgerStore: () => ({})
 } }))
-jest.mock('~/services/room.service', () => ({ emitBookingNotification: jest.fn(), emitScheduleChanged: jest.fn(), assertRoomNotInMaintenance: jest.fn(), roomEventEmitter: { emit: jest.fn() } }))
+jest.mock('~/services/room.service', () => ({ emitBookingNotification: jest.fn(), emitScheduleChanged: jest.fn(), resolveRoomIndex: jest.fn(async () => '2'), assertRoomNotInMaintenance: jest.fn(), roomEventEmitter: { emit: jest.fn() } }))
 jest.mock('~/services/fnbOrder.service', () => ({ __esModule: true, default: { upsertFnbOrder: jest.fn() } }))
 jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { del: jest.fn() } }))
 jest.mock('~/services/membership.service', () => ({ __esModule: true, default: {} }))
@@ -57,6 +57,29 @@ it.each([undefined, 'board-game'])('books board_game with activity %s despite di
   expect(saved?.startTime.toISOString()).toBe(`${day}T05:00:00.000Z`)
   const lookup = await request(app).get('/bookings/lookup').query({ phone: payload.customerPhone }).expect(200)
   expect(lookup.body.data[0]).toMatchObject({ roomType: 'board_game', activityType: 'board-game' })
+})
+it.each(['manual', 'automatic', 'legacy'])('copies people count through %s conversion', async (mode) => {
+  const booking = { _id: new ObjectId(), status: 'pending', room_type: 'board_game', booking_date: day, time_slots: ['12:00-13:00'], customer_name: 'Test', customer_phone: '0901234567', peopleCount: 6 }
+  await db.collection('bookings').insertOne(booking)
+  const ids = mode === 'manual' ? await roomScheduleService.createSchedulesFromBooking(booking._id.toString()) : mode === 'automatic' ? await roomScheduleService.autoCreateSchedulesFromNewBooking(booking) : await bookingService.convertClientBookingToRoomSchedule({ ...booking, _id: booking._id.toString() } as never)
+  expect(await db.collection('room_schedules').findOne({ _id: new ObjectId(ids[0]) })).toMatchObject({ peopleCount: 6 })
+})
+it('persists and edits people count on staff sessions, leaving legacy unknown', async () => {
+  const id = await roomScheduleService.createSchedule({ roomId: boardId.toString(), status: 'booked', startTime: `${day}T05:00:00Z`, endTime: `${day}T06:00:00Z`, peopleCount: 3 } as never)
+  expect(await db.collection('room_schedules').findOne({ _id: new ObjectId(id) })).toMatchObject({ peopleCount: 3 })
+  await roomScheduleService.updateSchedule(id.toString(), { peopleCount: 5 } as never)
+  expect(await db.collection('room_schedules').findOne({ _id: new ObjectId(id) })).toMatchObject({ peopleCount: 5 })
+  await expect(roomScheduleService.updateSchedule(id.toString(), { peopleCount: 0 } as never)).rejects.toThrow()
+})
+it('persists people count through the online route and lookup', async () => {
+  const response = await post({ peopleCount: 4 }).expect(201)
+  expect(await db.collection('room_schedules').findOne({ _id: new ObjectId(response.body.schedule._id) })).toMatchObject({ peopleCount: 4 })
+  const lookup = await request(app).get('/bookings/lookup').query({ phone: payload.customerPhone }).expect(200)
+  expect(lookup.body.data[0].peopleCount).toBe(4)
+})
+it.each([0, -1, 1.5, null, true, 'abc'])('rejects invalid people count %s before persistence', async (peopleCount) => {
+  await post({ peopleCount }).expect(400)
+  expect(await db.collection('room_schedules').countDocuments()).toBe(0)
 })
 it('preserves the instant of offset and UTC board-game timestamps', async () => {
   const response = await post({ startTime: `${day}T12:00:00+07:00`, endTime: `${day}T06:00:00Z` }).expect(201)

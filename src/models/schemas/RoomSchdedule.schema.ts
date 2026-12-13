@@ -94,6 +94,7 @@ export class RoomSchedule {
   dateOfUse?: string // Ngày sử dụng (YYYY-MM-DD) - kết hợp với bookingCode để đảm bảo unique
 
   // Thông tin khách hàng cho online booking
+  peopleCount?: number
   customerName?: string
   customerPhone?: string
   customerEmail?: string

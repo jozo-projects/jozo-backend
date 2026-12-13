@@ -1,4 +1,5 @@
 import { ObjectId } from 'mongodb'
+import { parsePeopleCount } from '~/utils/peopleCount'
 import { RoomScheduleStatus, RoomStatus, RoomType } from '~/constants/enum'
 import { RoomSchedule } from '~/models/schemas/RoomSchdedule.schema'
 import databaseService from './database.service'
@@ -17,6 +18,7 @@ dayjs.extend(timezone)
 
 // Định nghĩa interface cho booking từ client
 interface IClientBooking {
+  peopleCount?: number
   _id?: string // ID dạng string
   customer_name: string
   customer_phone: string
@@ -131,6 +133,7 @@ class BookingService {
 
       // Tạo booking mới với status pending
       const bookingData = {
+        peopleCount: parsePeopleCount(body.peopleCount),
         customer_name: body.customer_name,
         customer_phone: body.customer_phone,
         customer_email: body.customer_email || null,
@@ -401,6 +404,7 @@ class BookingService {
 
         // Tạo đối tượng RoomSchedule mới
         const scheduleData = {
+          peopleCount: parsePeopleCount(clientBooking.peopleCount),
           roomId: room._id.toString(),
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),

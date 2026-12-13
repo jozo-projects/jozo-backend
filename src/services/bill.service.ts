@@ -1497,13 +1497,32 @@ export class BillService {
    */
   private async printViaAPI(billData: IBill): Promise<any> {
     try {
+      const apiUrl = process.env.HTTP_API_URL?.trim()
+      const printerId = process.env.PRINTER_ID?.trim()
+      let printUrl: URL
+      try {
+        printUrl = new URL(`${apiUrl?.replace(/\/+$/, '')}/print`)
+        if (!['http:', 'https:'].includes(printUrl.protocol)) throw new Error('Unsupported protocol')
+      } catch {
+        throw new ErrorWithStatus({
+          status: 503,
+          code: 'PRINT_API_NOT_CONFIGURED',
+          message: 'Chưa cấu hình địa chỉ dịch vụ in hợp lệ (HTTP_API_URL). Chưa gửi lệnh in.'
+        })
+      }
+      if (!printerId) {
+        throw new ErrorWithStatus({
+          status: 503,
+          code: 'PRINTER_NOT_CONFIGURED',
+          message: 'Chưa cấu hình máy in (PRINTER_ID). Chưa gửi lệnh in.'
+        })
+      }
       const billContent = await this.getBillText(billData)
-      console.log('process.env.HTTP_API_URL', process.env.HTTP_API_URL)
       // Gọi API in
       const response = await axios.post(
-        `${process.env.HTTP_API_URL}/print`,
+        printUrl.toString(),
         {
-          printerId: process.env.PRINTER_ID,
+          printerId,
           content: billContent
         },
         {
