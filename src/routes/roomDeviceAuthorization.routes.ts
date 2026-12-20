@@ -96,8 +96,8 @@ export function createRoomDeviceAuthorizationRouter(
     next()
   })
   // Development HTTP is restricted to a direct loopback connection, never a forwarded request.
-  const isLocalPinHttp = (req: import('express').Request, emulator = false) =>
-    process.env.NODE_ENV !== 'production' && process.env.ROOM_SELECTION_LOCAL_HTTP === '1' &&
+  const isLocalPinHttp = (req: import('express').Request, emulator = false, requireOptIn = true) =>
+    process.env.NODE_ENV !== 'production' && (!requireOptIn || process.env.ROOM_SELECTION_LOCAL_HTTP === '1') &&
     ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') &&
     (emulator ? /^(localhost|127\.0\.0\.1|\[::1\]|10\.0\.2\.2)(?::\d+)?$/i : /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i).test(req.get('host') || '') &&
     !req.get('forwarded') && !req.get('x-forwarded-for') && !req.get('x-forwarded-host') && !req.get('x-forwarded-proto')
@@ -134,7 +134,7 @@ export function createRoomDeviceAuthorizationRouter(
       }
     } catch { return res.status(503).json({ error: 'LIMITER_UNAVAILABLE' }) }
     if (Object.keys(req.query).length || !req.body || typeof req.body !== 'object' || Array.isArray(req.body) ||
-      Object.keys(req.body).length !== 1 || typeof req.body.pin !== 'string' || !/^\d{4,6}$/.test(req.body.pin))
+      Object.keys(req.body).length !== 1 || typeof req.body.pin !== 'string' || !/^\d{4}$/.test(req.body.pin))
       return res.status(400).json({ error: 'INVALID_INPUT' })
     try {
       if (!(await verifyRoomSelectionPin(req.body.pin, configured))) return res.status(401).json({ error: 'INVALID_PIN' })
@@ -155,8 +155,8 @@ export function createRoomDeviceAuthorizationRouter(
       !(proxy && req.socket.remoteAddress === proxy && req.get('X-Forwarded-Proto') === 'https') && !isAuthenticatedPinProxy(req) && !isLocalPinHttp(req))
       throw new ErrorWithStatus({ status: 403, code: 'HTTPS_REQUIRED', message: 'Không thể xác minh kết nối an toàn. Vui lòng kiểm tra cấu hình HTTPS và proxy.' })
     if (Object.keys(req.query).length || !req.body || typeof req.body !== 'object' || Array.isArray(req.body) ||
-      Object.keys(req.body).length !== 1 || typeof req.body.pin !== 'string' || !/^\d{4,6}$/.test(req.body.pin))
-      throw new ErrorWithStatus({ status: 400, code: 'INVALID_INPUT', message: 'PIN phải gồm 4–6 chữ số.' })
+      Object.keys(req.body).length !== 1 || typeof req.body.pin !== 'string' || !/^\d{4}$/.test(req.body.pin))
+      throw new ErrorWithStatus({ status: 400, code: 'INVALID_INPUT', message: 'PIN phải gồm 4 chữ số.' })
     try { await setRoomSelectionPin(db, req.body.pin); return res.json({ configured: true }) }
     catch { throw new ErrorWithStatus({ status: 503, code: 'PIN_UNAVAILABLE', message: 'Không thể lưu PIN. Vui lòng kiểm tra lại trước khi thử lại.' }) }
   }))
@@ -198,16 +198,71 @@ export function createRoomDeviceAuthorizationRouter(
     if (!room) return { error: { status: 404, data: { error: 'ROOM_NOT_FOUND' } } }
     return { room, type: body.clientType as DeviceType }
   }
+  const requireControlPin: RequestHandler = async (req, res, next) => {
+    if (req.body?.clientType !== 'control') return next()
+    const deny = (status: number, code: string, message: string, retryAfterSeconds?: number) =>
+      res.status(status).json({ code, error: code, message, ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }) })
+    const proxy = process.env.ROOM_SELECTION_HTTPS_PROXY
+    if (!(req.socket as import('tls').TLSSocket).encrypted &&
+      !(proxy && req.socket.remoteAddress === proxy && req.get('X-Forwarded-Proto') === 'https') &&
+      !isAuthenticatedPinProxy(req) && !(isLocalPinHttp(req, true, false) && !req.get('X-Jozo-Pin-Proxy')))
+      return void deny(403, 'HTTPS_REQUIRED', 'Không thể xác minh kết nối an toàn. Vui lòng kiểm tra cấu hình HTTPS và proxy.')
+    // Count every attempt, including successes and malformed PINs. Use the TCP peer,
+    // never untrusted forwarded IPs; a proxy/NAT consequently shares the IP budget.
+    try {
+      if (redis.status !== 'ready') throw new Error('limiter unavailable')
+      const ip = (req.socket.remoteAddress || 'unknown').replace(/^::ffff:/, '')
+      const result = await redis.eval(
+        "local function hit(k) local n = redis.call('INCR', k); if n == 1 then redis.call('EXPIRE', k, 900) end; return {n, redis.call('TTL', k)} end; local ip = hit(KEYS[1]); local global = hit(KEYS[2]); return {ip[1], ip[2], global[1], global[2]}",
+        2, `room_control_enrollment_pin:v1:ip:${createHash('sha256').update(ip).digest('hex')}`, 'room_control_enrollment_pin:v1:global'
+      ) as number[]
+      if (!Array.isArray(result) || result.length !== 4 || result.some(n => !Number.isSafeInteger(n)) ||
+        result[0] < 1 || result[2] < 1 || result[1] < 0 || result[3] < 0) throw new Error('limiter unavailable')
+      if (result[0] > 5 || result[2] > 20) {
+        const retry = Math.max(1, result[0] > 5 ? result[1] : 0, result[2] > 20 ? result[3] : 0)
+        res.set('Retry-After', String(retry))
+        return void deny(429, 'RATE_LIMITED', 'Đã thử PIN quá nhiều lần. Vui lòng thử lại sau.', retry)
+      }
+    } catch { return void deny(503, 'LIMITER_UNAVAILABLE', 'Không thể kiểm tra giới hạn thử PIN. Vui lòng thử lại sau.') }
+    if (req.body.pin === undefined || req.body.pin === '')
+      return void deny(400, 'PIN_REQUIRED', 'Vui lòng nhập PIN để gửi yêu cầu điều khiển.')
+    if (typeof req.body.pin !== 'string' || !/^\d{4}$/.test(req.body.pin))
+      return void deny(400, 'INVALID_INPUT', 'PIN phải gồm 4 chữ số.')
+    try {
+      const configured = await getRoomSelectionPinHash(db)
+      if (!configured) return void deny(503, 'PIN_UNAVAILABLE', 'Chưa có PIN hoặc không thể tải cấu hình PIN. Vui lòng liên hệ quản trị viên.')
+      if (!(await verifyRoomSelectionPin(req.body.pin, configured)) || await getRoomSelectionPinHash(db) !== configured)
+        return void deny(401, 'INVALID_PIN', 'PIN không đúng. Vui lòng thử lại.')
+    } catch { return void deny(503, 'PIN_UNAVAILABLE', 'Không thể tải cấu hình PIN. Vui lòng thử lại sau.') }
+    return next()
+  }
+  const validLocation = (value: any): boolean => {
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).sort().join(',') !== 'accuracy,capturedAt,latitude,longitude' ||
+      !Number.isFinite(value.latitude) || Math.abs(value.latitude) > 90 ||
+      !Number.isFinite(value.longitude) || Math.abs(value.longitude) > 180 ||
+      !Number.isFinite(value.accuracy) || value.accuracy < 0 || value.accuracy > 100000 ||
+      typeof value.capturedAt !== 'string') return false
+    // ISO 8601 timezone/seconds; preserve native nanosecond strings, compare at millisecond precision.
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value.capturedAt)
+    if (!match || Number(match[2]) < 1 || Number(match[2]) > 12 || Number(match[3]) < 1 ||
+      Number(match[3]) > new Date(Date.UTC(Number(match[1]), Number(match[2]), 0)).getUTCDate()) return false
+    const captured = Date.parse(value.capturedAt), now = Date.now()
+    return Number.isFinite(captured) && captured >= now - 600000 && captured <= now + 60000
+  }
   router.post(
     '/requests',
     limitCreate,
+    requireControlPin,
     handle(async (body) => {
       if (!validProof(body.proof)) return { status: 400, data: { error: 'INVALID_INPUT' } }
       const v = await validate(body)
       if (v.error) return v.error
       if (body.deviceName !== undefined && (typeof body.deviceName !== 'string' || !body.deviceName.trim() || body.deviceName.length > 120 || /[\u0000-\u001f\u007f]/.test(body.deviceName)))
         return { status: 400, data: { error: 'INVALID_INPUT' } }
-      const request = await foundation.request(v.room!, v.type!, body.proof, body.deviceName?.trim())
+      if (body.location !== undefined && !validLocation(body.location))
+        return { status: 400, data: { code: 'INVALID_LOCATION', error: 'INVALID_LOCATION', message: 'Vị trí không hợp lệ hoặc đã quá cũ. Vui lòng lấy lại vị trí và thử lại.' } }
+      const request = await foundation.request(v.room!, v.type!, body.proof, body.deviceName?.trim(), body.location)
       deviceAuthorizationChanged()
       return { data: request }
     })
@@ -240,7 +295,7 @@ export function createRoomDeviceAuthorizationRouter(
           { $match: { $expr: { $ne: ['$_id', { $arrayElemAt: ['$slots.active.id', 0] }] } } },
           { $sort: { createdAt: 1, _id: 1 } },
           { $limit: 1001 },
-          { $project: { _id: 0, id: '$_id', slot: 1, createdAt: 1, expiresAt: 1, deviceName: 1 } }
+          { $project: { _id: 0, id: '$_id', slot: 1, createdAt: 1, expiresAt: 1, deviceName: 1, location: 1 } }
         ])
         .toArray()
       // A rejected TV polls every 7s. Show it only while seen recently; a
@@ -251,7 +306,7 @@ export function createRoomDeviceAuthorizationRouter(
           { $match: { status: 'rejected', slot: /:video$/, $expr: { $gt: ['$rejectedLastSeenAt', { $subtract: ['$$NOW', 30000] }] } } },
           { $sort: { createdAt: -1, _id: -1 } },
           { $limit: 1001 },
-          { $project: { _id: 0, id: '$_id', slot: 1, createdAt: 1, expiresAt: 1, deviceName: 1 } }
+          { $project: { _id: 0, id: '$_id', slot: 1, createdAt: 1, expiresAt: 1, deviceName: 1, location: 1 } }
         ])
         .toArray()
       const active = await db
@@ -260,7 +315,7 @@ export function createRoomDeviceAuthorizationRouter(
           { $match: { active: { $ne: null } } },
           { $sort: { _id: 1 } },
           { $limit: 1001 },
-          { $project: { _id: 0, slot: '$_id', id: '$active.id', deviceName: '$active.deviceName' } }
+          { $project: { _id: 0, slot: '$_id', id: '$active.id', deviceName: '$active.deviceName', location: '$active.location' } }
         ])
         .toArray()
       const records = [...pending, ...active, ...rejected]

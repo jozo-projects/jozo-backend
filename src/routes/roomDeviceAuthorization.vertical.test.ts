@@ -14,13 +14,14 @@ import { createRoomDeviceAuthorizationRouter } from './roomDeviceAuthorization.r
 import { installDeviceAuth } from '~/sockets/deviceAuth'
 import { installManagementAuth } from '~/sockets/managementAuth'
 import { RoomSocket } from '~/sockets/room.socket'
+import { setRoomSelectionPin } from '~/services/roomSelectionPin'
 
 // Prevent production service initialization. User lookup is an explicit adapter to the
 // disposable database; JWT verification and role checks remain the real middleware.
 let testDb: Db
 jest.mock('~/services/database.service', () => ({ __esModule: true, default: { roomDeviceAuthorizationStore: { collection: () => ({}) } } }))
 jest.mock('~/services/users.services', () => ({ usersServices: { getUserById: (id: string) => testDb.collection('users').findOne({ _id: new ObjectId(id) }) } }))
-jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { set: jest.fn() } }))
+jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { set: jest.fn(), status: 'ready', eval: jest.fn(async () => [1, 900, 1, 900]) } }))
 jest.mock('~/services/roomMusic.service', () => ({ roomMusicServices: {}, roomMusicEventEmitter: new (require('events').EventEmitter)() }))
 jest.mock('~/services/songPruneJob.service', () => ({ songPruneJobEventEmitter: new (require('events').EventEmitter)() }))
 jest.mock('~/services/room.service', () => ({ roomEventEmitter: new (require('events').EventEmitter)() }))
@@ -73,6 +74,7 @@ beforeAll(async () => {
   client = await MongoClient.connect(mongo.getUri())
   testDb = client.db('device_vertical')
   await testDb.collection('rooms').insertMany([{ roomId: 1, roomName: 'one' }, { roomId: 2, roomName: 'two' }])
+  await setRoomSelectionPin(testDb, '1234')
   app = express().use(express.json())
   app.use('/devices', createRoomDeviceAuthorizationRouter(testDb))
   const roomRouter = express.Router()
@@ -100,7 +102,7 @@ test('Mongo request, real role approval, HTTP and Socket.IO isolation, then revo
   await testDb.collection('users').insertMany([{ _id: adminId, role: UserRole.Admin }, { _id: clientId, role: UserRole.Client }])
   const token = (id: ObjectId, type = TokenType.AccessToken) => jwt.sign({ user_id: id.toString(), token_type: type }, process.env.JWT_SECRET!)
   const admin = `Bearer ${token(adminId)}`, ordinary = `Bearer ${token(clientId)}`
-  const p = proof(), wrong = proof(), body = { roomId: 1, clientType: 'control', proof: p }
+  const p = proof(), wrong = proof(), body = { roomId: 1, clientType: 'control', proof: p, pin: '1234' }
   const created = await request(app).post('/devices/requests').send(body).expect(200)
   const id: string = created.body.id
   const approve = { roomId: 1, clientType: 'control', id, expectedActiveId: null }

@@ -3,9 +3,10 @@ import { Collection, Db, Document } from 'mongodb'
 
 // Internal primitive only: callers must enforce room identity, roles, rate limits and transport.
 type DeviceType = 'video' | 'control'
+export type EnrollmentLocation = { latitude: number; longitude: number; accuracy: number; capturedAt: string }
 type Claim = { expectedRevision: number; expectedActiveId: string | null }
-type RequestRecord = { deviceName?: string; _id: string; slot: string; proofHash: string; createdAt: Date; expiresAt: Date; status: 'pending' | 'approved' | 'rejected'; claim?: Claim; generation?: number; rejectedLastSeenAt?: Date }
-type Slot = { _id: string; revision: number; active: null | { id: string; proofHash: string; deviceName?: string } }
+type RequestRecord = { location?: EnrollmentLocation; deviceName?: string; _id: string; slot: string; proofHash: string; createdAt: Date; expiresAt: Date; status: 'pending' | 'approved' | 'rejected'; claim?: Claim; generation?: number; rejectedLastSeenAt?: Date }
+type Slot = { _id: string; revision: number; active: null | { id: string; proofHash: string; deviceName?: string; location?: EnrollmentLocation } }
 
 export class RoomDeviceAuthorizationFoundation {
   private readonly slots: Collection<Slot>
@@ -22,7 +23,7 @@ export class RoomDeviceAuthorizationFoundation {
     if (typeof proof !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(proof) || Buffer.from(proof, 'base64url').toString('base64url') !== proof) throw new Error('Invalid proof')
     return createHash('sha256').update(proof).digest('hex')
   }
-  async request(room: string, type: DeviceType, proof: string, deviceName?: string): Promise<{ id: string; createdAt: Date; expiresAt: Date }> {
+  async request(room: string, type: DeviceType, proof: string, deviceName?: string, location?: EnrollmentLocation): Promise<{ id: string; createdAt: Date; expiresAt: Date }> {
     const slot = this.key(room, type), proofHash = this.hash(proof)
     // Deterministic, domain-separated ID makes both proof deduplication and ID uniqueness
     // rely on the built-in _id index. Reject a cryptographic collision rather than alias owners.
@@ -34,6 +35,8 @@ export class RoomDeviceAuthorizationFoundation {
         slot: { $ifNull: ['$slot', { $literal: slot }] }, proofHash: { $ifNull: ['$proofHash', proofHash] },
         createdAt: { $ifNull: ['$createdAt', '$$NOW'] }, expiresAt: { $ifNull: ['$expiresAt', { $add: ['$$NOW', 300000] }] },
         status: { $ifNull: ['$status', 'pending'] },
+        // Freeze even absence: same-proof retries never backfill legacy identities.
+        ...(location ? { location: { $cond: [{ $eq: [{ $type: '$createdAt' }, 'missing'] }, { $literal: location }, '$location'] } } : {}),
         ...(deviceName ? { deviceName: { $ifNull: ['$deviceName', { $literal: deviceName }] } } : {})
       } }], { upsert: true })
     } catch (e) { if ((e as { code?: number }).code !== 11000) throw e }
@@ -88,7 +91,7 @@ export class RoomDeviceAuthorizationFoundation {
     const result = await this.slots.updateOne({ _id: key, revision: claim.expectedRevision,
       'active.id': claim.expectedActiveId === null ? { $exists: false } : claim.expectedActiveId,
       $expr: { $gt: [{ $literal: candidate.expiresAt }, '$$NOW'] }
-    } as Document, { $set: { active: { id, proofHash: candidate.proofHash, ...(candidate.deviceName ? { deviceName: candidate.deviceName } : {}) } }, $inc: { revision: 1 } })
+    } as Document, { $set: { active: { id, proofHash: candidate.proofHash, ...(candidate.deviceName ? { deviceName: candidate.deviceName } : {}), ...(candidate.location ? { location: candidate.location } : {}) } }, $inc: { revision: 1 } })
     if (!result.modifiedCount) {
       slot = await this.slots.findOne({ _id: key })
       if (slot?.active?.id !== id || slot.active.proofHash !== candidate.proofHash) return false

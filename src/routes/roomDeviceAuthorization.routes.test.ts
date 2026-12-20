@@ -8,6 +8,10 @@ import { usersServices } from '~/services/users.services'
 import { MongoClient } from 'mongodb'
 import { MongoMemoryServer } from 'mongodb-memory-server'
 import { createRoomDeviceAuthorizationRouter } from './roomDeviceAuthorization.routes'
+import { setRoomSelectionPin } from '~/services/roomSelectionPin'
+
+// Shared quota is exercised against disposable Redis in roomDeviceEnrollment.integration.test.ts.
+jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { status: 'ready', eval: jest.fn(async () => [1, 900, 1, 900]) } }))
 
 jest.setTimeout(90000)
 let server: MongoMemoryServer, client: MongoClient, app: express.Express
@@ -24,6 +28,7 @@ beforeEach(async () => {
   const db = client.db('device_api_test')
   await db.dropDatabase()
   await db.collection('rooms').insertOne({ roomId: 1, roomName: 'Room 1' })
+  await setRoomSelectionPin(db, '1234')
   app = express()
     .use(express.json())
     .use(createRoomDeviceAuthorizationRouter(db, (_req, _res, next) => next()))
@@ -78,7 +83,7 @@ it('handles owner, approval, conflict and sanitized inventory', async () => {
   ).toBe('revoked')
 })
 it('retains device name in pending and approved inventory across reconnect requests', async () => {
-  const body = { roomId: 1, clientType: 'control', proof: proof(), deviceName: 'Samsung SM-X200' }
+  const body = { roomId: 1, clientType: 'control', proof: proof(), pin: '1234', deviceName: 'Samsung SM-X200' }
   const created = await request(app).post('/requests').send(body).expect(200)
   expect((await request(app).get('/admin')).body.pending[0].deviceName).toBe(body.deviceName)
   await request(app).post('/admin/approve').send({ roomId: 1, clientType: 'control', id: created.body.id, expectedActiveId: null }).expect(200)
@@ -87,7 +92,7 @@ it('retains device name in pending and approved inventory across reconnect reque
   expect((await request(app).post('/status').send({ ...body, id: created.body.id })).body.status).toBe('approved')
 })
 it.each([123, {}, 'x'.repeat(121), 'bad\u0000name'])('rejects invalid device names', async (deviceName) => {
-  await request(app).post('/requests').send({ roomId: 1, clientType: 'control', proof: proof(), deviceName }).expect(400)
+  await request(app).post('/requests').send({ roomId: 1, clientType: 'control', proof: proof(), pin: '1234', deviceName }).expect(400)
 })
 it('rejects malformed requests and unknown rooms', async () => {
   await request(app).post('/requests').send({ roomId: 1, clientType: 'video', proof: 'bad' }).expect(400)
@@ -125,7 +130,7 @@ it('enforces actual role middleware', async () => {
 })
 
 it('rejects expired approvals and omits expired inventory', async () => {
-  const body = { roomId: 1, clientType: 'control', proof: proof() }
+  const body = { roomId: 1, clientType: 'control', proof: proof(), pin: '1234' }
   const first = await request(app).post('/requests').send(body).expect(200)
   await client
     .db('device_api_test')
@@ -177,7 +182,7 @@ it('supports 20 devices polling every seven seconds behind one NAT', async () =>
   const devices: Array<{ roomId: number; clientType: string; proof: string; id: string }> = []
   for (let roomId = 1; roomId <= 10; roomId++) {
     for (const clientType of ['video', 'control']) {
-      const body = { roomId, clientType, proof: proof() }
+      const body = { roomId, clientType, proof: proof(), ...(clientType === 'control' ? { pin: '1234' } : {}) }
       const response = await request(app).post('/requests').send(body).expect(200)
       devices.push({ ...body, id: response.body.id })
     }

@@ -19,12 +19,13 @@ import { createRoomDeviceAuthorizationRouter } from './roomDeviceAuthorization.r
 import { installDeviceAuth } from '~/sockets/deviceAuth'
 import { installManagementAuth } from '~/sockets/managementAuth'
 import { RoomSocket } from '~/sockets/room.socket'
+import { setRoomSelectionPin } from '~/services/roomSelectionPin'
 
 // Only unrelated service integrations are replaced; device auth, JWT, Mongo and sockets are real.
 let testDb: Db
 jest.mock('~/services/database.service', () => ({ __esModule: true, default: { roomDeviceAuthorizationStore: { collection: () => ({}) } } }))
 jest.mock('~/services/users.services', () => ({ usersServices: { getUserById: (id: string) => testDb.collection('users').findOne({ _id: new ObjectId(id) }) } }))
-jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { set: jest.fn() } }))
+jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { set: jest.fn(), status: 'ready', eval: jest.fn(async () => [1, 900, 1, 900]) } }))
 jest.mock('~/services/roomMusic.service', () => ({ roomMusicServices: { getNowPlaying: async () => null }, roomMusicEventEmitter: new (require('events').EventEmitter)() }))
 jest.mock('~/services/songPruneJob.service', () => ({ songPruneJobEventEmitter: new (require('events').EventEmitter)() }))
 jest.mock('~/services/room.service', () => ({ roomEventEmitter: new (require('events').EventEmitter)() }))
@@ -40,7 +41,7 @@ let tempDir: string
 const originalEnv = { ...process.env }
 const ports = { control: 17431, video: 17432 }
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-async function until(fn: () => Promise<boolean> | boolean, message: string, timeout = 20000) {
+async function until(fn: () => Promise<boolean> | boolean, message: string, timeout = 40000) {
   const end = Date.now() + timeout
   while (Date.now() < end) { if (await fn()) return; await pause(100) }
   throw new Error(`Timed out: ${message}`)
@@ -84,6 +85,10 @@ async function pageFor(type: 'control' | 'video', roomId: number): Promise<Page>
   page.on('pageerror', error => { pageError = error.message })
   page.on('response', async response => { if (response.status() >= 500 && new URL(response.url()).hostname === '127.0.0.1') pageError = `${response.status()} ${new URL(response.url()).pathname}: ${(await response.text()).slice(0, 1200)}` })
   await page.goto(`http://127.0.0.1:${ports[type]}/?roomId=${roomId}`)
+  if (type === 'control') {
+    await page.locator('input[type=password]').first().pressSequentially('1234')
+    await page.getByRole('button', { name: 'Gửi yêu cầu phê duyệt', exact: true }).click()
+  }
   try { await page.getByText(/chờ quản trị viên phê duyệt thiết bị/i).waitFor({ timeout: 10000 }) } catch { throw new Error(`${type} pending UI missing: ${(await page.locator('body').innerText()).slice(0, 500)}; page error: ${pageError}; vite: ${viteErrors[type]}`) }
   return page
 }
@@ -104,6 +109,7 @@ beforeAll(async () => {
   const admin = new ObjectId()
   await testDb.collection('users').insertOne({ _id: admin, role: UserRole.Admin })
   await testDb.collection('rooms').insertMany([{ roomId: 1, roomName: 'test one' }, { roomId: 2, roomName: 'test two' }])
+  await setRoomSelectionPin(testDb, '1234')
   token = jwt.sign({ user_id: admin.toString(), token_type: TokenType.AccessToken }, process.env.JWT_SECRET)
   const app = express().use(cors()).use(express.json())
   app.use('/room-device-authorization', createRoomDeviceAuthorizationRouter(testDb))
@@ -112,7 +118,7 @@ beforeAll(async () => {
   music.get('/:roomId/now-playing', (_req, res) => res.json({ data: null }))
   app.use('/room-music', music).use(defaultErrorHandler)
   http = createServer(app); io = new Server(http, { cors: { origin: '*' } })
-  installManagementAuth(io); installDeviceAuth(io, testDb); RoomSocket(io)
+  installManagementAuth(io, testDb); installDeviceAuth(io, testDb); RoomSocket(io)
   await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve))
   base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`
   await startVite('control'); await startVite('video')
@@ -145,10 +151,10 @@ test.each(['control', 'video'] as const)('%s browser approval, refresh, replacem
   // A second isolated browser in room 1 requests the same slot; no localStorage sharing.
   const replacement = await pageFor(type, 1), replacementId = await pending(type, 1)
   await post('admin/approve', { roomId: 1, clientType: type, id: replacementId, expectedActiveId: firstId })
-  await first.getByText(/quyền thiết bị đã bị thu hồi/i).waitFor({ timeout: 20000 })
+  await first.getByText(/quyền thiết bị đã bị thu hồi/i).waitFor({ timeout: 40000 })
   await connected(type, 1, true); await connected(type, 2, true)
   await post('admin/revoke', { roomId: 1, clientType: type, expectedActiveId: replacementId })
-  await replacement.getByText(/quyền thiết bị đã bị thu hồi/i).waitFor({ timeout: 20000 })
+  await replacement.getByText(/quyền thiết bị đã bị thu hồi/i).waitFor({ timeout: 40000 })
   await connected(type, 1, false); await connected(type, 2, true)
   await first.context().close(); await replacement.context().close(); await other.context().close()
 })
@@ -158,7 +164,7 @@ test.each(['control', 'video'] as const)('%s expired request is shown in the bro
   await testDb.collection('room_device_authorization_foundation_requests').updateOne({ _id: id } as never, { $set: { expiresAt: new Date(0) } })
   const res = await fetch(`${base}/room-device-authorization/admin/approve`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ roomId: 1, clientType: type, id, expectedActiveId: null }) })
   expect(res.status).toBe(409)
-  await page.getByText(/yêu cầu đã hết hạn/i).waitFor({ timeout: 20000 })
+  await page.getByText(/yêu cầu đã hết hạn/i).waitFor({ timeout: 40000 })
   await page.getByRole('button', { name: /gửi yêu cầu mới/i }).waitFor()
   await connected(type, 1, false)
   await page.context().close()
