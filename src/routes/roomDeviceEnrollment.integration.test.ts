@@ -62,6 +62,28 @@ afterAll(async () => {
   await client?.close(); await mongo?.stop(); isolatedRedis?.disconnect(); redisProcess?.kill()
 })
 
+it('accepts legacy Android 0.7 only as pending, without spending the web PIN quota', async () => {
+  const input = { roomId: 1, clientType: 'control', proof: proof() }
+  const legacy = () => enroll(input).set('User-Agent', 'okhttp/4.12.0')
+  const created = await legacy().expect(200)
+  expect((await legacy().expect(200)).body).toEqual(created.body)
+  expect(await isolatedRedis.get('room_control_enrollment_pin:v1:global')).toBeNull()
+  const status = () => request(app).post(`${path}/status`).send({ ...input, id: created.body.id })
+  expect((await status().expect(200)).body.status).toBe('pending')
+  expect((await inventory()).active).toHaveLength(0)
+  await request(app).post(`${path}/admin/approve`).send({ roomId: 1, clientType: 'control', id: created.body.id, expectedActiveId: null }).expect(200)
+  expect((await status().expect(200)).body.status).toBe('approved')
+})
+it('keeps browser and non-legacy requests PIN protected', async () => {
+  const input = { roomId: 1, clientType: 'control', proof: proof() }
+  const native = (extra = {}) => enroll({ ...input, ...extra }).set('User-Agent', 'okhttp/4.12.0')
+  await native().set('Origin', 'https://control.example').expect(400)
+  await native().set('Sec-Fetch-Mode', 'cors').expect(400)
+  await native({ deviceName: 'Browser' }).expect(400)
+  await native({ pin: '' }).expect(400)
+  await native({ pin: '6543' }).expect(401)
+  await noInsert()
+})
 it.each([
   [undefined, 400, 'PIN_REQUIRED'], ['6543', 401, 'INVALID_PIN'], ['123', 400, 'INVALID_INPUT'], [1234, 400, 'INVALID_INPUT']
 ])('denies PIN %p before any enrollment insert', async (pin, status, code) => {

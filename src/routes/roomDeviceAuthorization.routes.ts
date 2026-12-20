@@ -207,6 +207,13 @@ export function createRoomDeviceAuthorizationRouter(
       !(proxy && req.socket.remoteAddress === proxy && req.get('X-Forwarded-Proto') === 'https') &&
       !isAuthenticatedPinProxy(req) && !(isLocalPinHttp(req, true, false) && !req.get('X-Jozo-Pin-Proxy')))
       return void deny(403, 'HTTPS_REQUIRED', 'Không thể xác minh kết nối an toàn. Vui lòng kiểm tra cấu hình HTTPS và proxy.')
+    // Release 0.7 compatibility only. These hints are spoofable: they never grant
+    // control. Keep HTTPS, creation limits, proof validation and admin approval.
+    const legacyAndroid = req.get('User-Agent') === 'okhttp/4.12.0' &&
+      !Object.keys(req.headers).some(key => key === 'origin' || key === 'referer' || key.startsWith('sec-fetch-')) &&
+      Object.keys(req.body).sort().join(',') === 'clientType,proof,roomId' &&
+      validProof(req.body.proof) && Number.isSafeInteger(req.body.roomId) && req.body.roomId >= 0
+    const quota = legacyAndroid ? 'room_control_enrollment_legacy:v1' : 'room_control_enrollment_pin:v1'
     // Count every attempt, including successes and malformed PINs. Use the TCP peer,
     // never untrusted forwarded IPs; a proxy/NAT consequently shares the IP budget.
     try {
@@ -214,7 +221,7 @@ export function createRoomDeviceAuthorizationRouter(
       const ip = (req.socket.remoteAddress || 'unknown').replace(/^::ffff:/, '')
       const result = await redis.eval(
         "local function hit(k) local n = redis.call('INCR', k); if n == 1 then redis.call('EXPIRE', k, 900) end; return {n, redis.call('TTL', k)} end; local ip = hit(KEYS[1]); local global = hit(KEYS[2]); return {ip[1], ip[2], global[1], global[2]}",
-        2, `room_control_enrollment_pin:v1:ip:${createHash('sha256').update(ip).digest('hex')}`, 'room_control_enrollment_pin:v1:global'
+        2, `${quota}:ip:${createHash('sha256').update(ip).digest('hex')}`, `${quota}:global`
       ) as number[]
       if (!Array.isArray(result) || result.length !== 4 || result.some(n => !Number.isSafeInteger(n)) ||
         result[0] < 1 || result[2] < 1 || result[1] < 0 || result[3] < 0) throw new Error('limiter unavailable')
@@ -224,6 +231,7 @@ export function createRoomDeviceAuthorizationRouter(
         return void deny(429, 'RATE_LIMITED', 'Đã thử PIN quá nhiều lần. Vui lòng thử lại sau.', retry)
       }
     } catch { return void deny(503, 'LIMITER_UNAVAILABLE', 'Không thể kiểm tra giới hạn thử PIN. Vui lòng thử lại sau.') }
+    if (legacyAndroid) return next()
     if (req.body.pin === undefined || req.body.pin === '')
       return void deny(400, 'PIN_REQUIRED', 'Vui lòng nhập PIN để gửi yêu cầu điều khiển.')
     if (typeof req.body.pin !== 'string' || !/^\d{4}$/.test(req.body.pin))
