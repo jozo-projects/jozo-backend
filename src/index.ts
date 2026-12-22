@@ -35,6 +35,7 @@ import quizRouter from '~/routes/quiz.production'
 import shiftReminderRouter from '~/routes/shiftReminder.routes'
 import notificationRouter from '~/routes/notification.routes'
 import onlineBookingRouter from '~/routes/onlineBooking.routes'
+import bookingAssistantRouter from '~/routes/bookingAssistant.routes'
 import priceRouter from '~/routes/price.routes'
 import printRouter from '~/routes/print.routes'
 import promotionRouter from '~/routes/promotion.routes'
@@ -178,6 +179,7 @@ app.use('/fnb-menu', fnbMenuRouter)
 app.use('/promotions', promotionRouter)
 app.use('/gifts', giftRouter)
 app.use('/games', gameRouter)
+app.use('/booking-assistant', bookingAssistantRouter)
 app.use('/bookings', onlineBookingRouter) // Online booking routes - phải đặt trước
 // app.use('/bookings', bookingRouter)
 app.use('/holidays', holidayRouter)

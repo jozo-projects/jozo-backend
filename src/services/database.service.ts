@@ -276,6 +276,15 @@ export class DatabaseService {
     return this.#db.collection('event_media')
   }
 
+  get bookingAssistantStore(): Pick<Db, 'collection'> {
+    const allowed = new Set(['booking_assistant_sessions', 'booking_assistant_usage'])
+    const collection = ((name: string) => {
+      if (!allowed.has(name)) throw new Error('PROTECTED_COLLECTION')
+      return this.#db.collection(name)
+    }) as Db['collection']
+    return { collection }
+  }
+
   get bookingOwnerCredentials() {
     return this.#db.collection('booking_owner_credentials')
   }
