@@ -277,7 +277,7 @@ export class DatabaseService {
   }
 
   get bookingAssistantStore(): Pick<Db, 'collection'> {
-    const allowed = new Set(['booking_assistant_sessions', 'booking_assistant_usage'])
+    const allowed = new Set(['booking_assistant_sessions', 'booking_assistant_usage', 'booking_assistant_config', 'booking_assistant_stats'])
     const collection = ((name: string) => {
       if (!allowed.has(name)) throw new Error('PROTECTED_COLLECTION')
       return this.#db.collection(name)

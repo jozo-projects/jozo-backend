@@ -8,14 +8,67 @@ import { verifyBookingOwnerProof } from '~/services/bookingOwnerProof'
 import { emitScheduleChanged } from '~/services/room.service'
 import { RoomScheduleStatus, RoomType } from '~/constants/enum'
 import { Booking, Draft, Reply, Stage, ZONE, LIMIT_COPY, SCOPE_COPY, STAFF_COPY, isConfirmation, normalizePhone, normalizeName, normalizeDraft, nextQuestion, summary, extractContact, extractSimpleBooking, toLegacyBookingTime } from '~/services/bookingAssistant/dialogue'
+import { requireAdminAccessToken } from './roomDeviceAuthorization.routes'
+import { AssistantConfig, defaultAssistantConfig, findFaqAnswer, parseAssistantConfig } from '~/services/bookingAssistant/adminConfig'
 import { extractIntent, MONTHLY_MICRO_USD, promptFor, reserveCost } from '~/services/bookingAssistant/model'
 
 type Session = { _id: string; expiresAt: Date; busy: boolean; day: string; count: number; stage: Stage; draft: Draft; replies: Array<{ messageId: string; reply: Reply }>; booking?: Booking; bookingId?: string; ownerProof?: string; uncertain?: boolean }
 type Usage = { _id: string; count: number; expiresAt?: Date }
+type Metric = 'messages' | 'bookings' | 'aiCalls'
+type DailyStats = { _id: string } & Partial<Record<Metric, number>>
+type ConfigRow = { _id: string; config: AssistantConfig }
+const DAILY_LIMIT = 30
+const environmentEnabled = () => process.env.BOOKING_ASSISTANT_ENABLED === 'true'
 
 const router = Router()
 const sessions = () => databaseService.bookingAssistantStore.collection<Session>('booking_assistant_sessions')
 const usage = () => databaseService.bookingAssistantStore.collection<Usage>('booking_assistant_usage')
+const dailyStats = () => databaseService.bookingAssistantStore.collection<DailyStats>('booking_assistant_stats')
+const configStore = () => databaseService.bookingAssistantStore.collection<ConfigRow>('booking_assistant_config')
+
+async function getConfig() {
+  const doc = await configStore().findOne({ _id: 'default' })
+  if (!doc) return defaultAssistantConfig
+  const config = parseAssistantConfig(doc.config)
+  if (!config) throw new Error('BOOKING_ASSISTANT_CONFIG_INVALID')
+  return config
+}
+
+async function recordMetric(day: string, field: Metric) {
+  try { await dailyStats().updateOne({ _id: day }, { $inc: { [field]: 1 } }, { upsert: true }) }
+  catch { /* Telemetry must not change the booking result. */ }
+}
+
+router.get('/admin', requireAdminAccessToken, async (_req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const now = dayjs().tz(ZONE), day = now.format('YYYY-MM-DD'), month = now.format('YYYY-MM')
+  try {
+    const [config, rows, reserve] = await Promise.all([
+      getConfig(),
+      dailyStats().find({ _id: { $gte: month + '-01', $lte: day } }, {
+        projection: { _id: 1, messages: 1, bookings: 1, aiCalls: 1 }
+      }).toArray(),
+      usage().findOne({ _id: 'budget:' + month }, { projection: { count: 1 } })
+    ])
+    const today = rows.find(row => row._id === day)
+    const sum = (field: Metric) => rows.reduce((total, row) => total + (row[field] ?? 0), 0)
+    return res.json({ environmentEnabled: environmentEnabled(), config, stats: {
+      todayMessages: today?.messages ?? 0, monthMessages: sum('messages'), todayBookings: today?.bookings ?? 0,
+      monthBookings: sum('bookings'), monthAiCalls: sum('aiCalls'), spentMicroUsd: Math.max(0, reserve?.count ?? 0),
+      budgetMicroUsd: MONTHLY_MICRO_USD, limitPerDay: DAILY_LIMIT
+    } })
+  } catch { return res.status(503).json({ error: 'BOOKING_ASSISTANT_UNAVAILABLE' }) }
+})
+
+router.put('/admin/config', requireAdminAccessToken, async (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const config = parseAssistantConfig(req.body)
+  if (!config) return res.status(400).json({ error: 'INVALID_BOOKING_ASSISTANT_CONFIG' })
+  try {
+    await configStore().updateOne({ _id: 'default' }, { $set: { config } }, { upsert: true })
+    return res.json({ config })
+  } catch { return res.status(503).json({ error: 'BOOKING_ASSISTANT_UNAVAILABLE' }) }
+})
 let indexes: Promise<unknown> | undefined
 const ensureIndexes = () => indexes ??= Promise.all([sessions().createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }), usage().createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 })]).catch(err => { indexes = undefined; throw err })
 const duplicate = (error: unknown) => error instanceof MongoServerError && error.code === 11000
@@ -29,7 +82,7 @@ async function addUsage(id: string, delta: number, limit: number, expiresAt?: Da
 }
 
 function buildReply(session: Session, stage: Stage, message: string, booking?: Booking): Reply {
-  return { sessionId: session._id, stage, message, remainingToday: Math.max(0, 30 - session.count), draft: session.draft, ...(booking ? { booking } : {}) }
+  return { sessionId: session._id, stage, message, remainingToday: Math.max(0, DAILY_LIMIT - session.count), draft: session.draft, ...(booking ? { booking } : {}) }
 }
 function persistDays() { return new Date(Date.now() + 2 * 86400_000) }
 
@@ -38,7 +91,7 @@ router.post('/messages', async (req, res) => {
   const { sessionId: askedId, messageId, text: raw } = req.body ?? {}
   const sessionId = typeof askedId === 'string' && /^[A-Za-z0-9_-]{43}$/.test(askedId) ? askedId : randomBytes(32).toString('base64url')
   const fallback = (stage: Stage, message: string) => res.json({ sessionId, stage, message, remainingToday: 0 })
-  if (process.env.BOOKING_ASSISTANT_ENABLED !== 'true') return fallback('unavailable', STAFF_COPY)
+  if (!environmentEnabled()) return fallback('unavailable', STAFF_COPY)
   if (typeof messageId !== 'string' || !/^[\w-]{1,100}$/.test(messageId) || typeof raw !== 'string' || !raw.trim() || raw.length > 600)
     return res.status(400).json({ sessionId, stage: 'error', message: 'Dạ, tin nhắn không hợp lệ ạ.', remainingToday: 0 })
   const text = raw.trim()
@@ -48,6 +101,8 @@ router.post('/messages', async (req, res) => {
   let session: Session | null = null
   let lockAcquired = false
   try {
+    const config = await getConfig()
+    if (!config.enabled) return fallback('unavailable', STAFF_COPY)
     await ensureIndexes()
     const existing = await sessions().findOne({ _id: sessionId, expiresAt: { $gt: new Date() } })
     if (!existing) {
@@ -63,15 +118,22 @@ router.post('/messages', async (req, res) => {
     if (replay) { await sessions().updateOne({ _id: sessionId, busy: true }, { $set: { busy: false } }); lockAcquired = false; return res.json(replay) }
     if (session.day !== day) { session.day = day; session.count = 0; session.replies = [] }
     const ip = createHash('sha256').update(req.ip || req.socket.remoteAddress || 'unknown').digest('hex')
-    if (session.count >= 30 || !await addUsage('ip:' + day + ':' + ip, 1, 180, new Date(Date.now() + 3 * 86400_000))) {
+    if (session.count >= DAILY_LIMIT || !await addUsage('ip:' + day + ':' + ip, 1, 180, new Date(Date.now() + 3 * 86400_000))) {
       await sessions().updateOne({ _id: sessionId }, { $set: { busy: false } }); lockAcquired = false
       return res.json({ ...buildReply(session, 'limited', LIMIT_COPY), remainingToday: 0 })
     }
     // Count before processing so a timeout/error cannot bypass the daily quota.
     session.count++
     await sessions().updateOne({ _id: sessionId }, { $set: { day, count: session.count, expiresAt: persistDays() } }, { writeConcern: { w: 'majority', j: true } })
+    await recordMetric(day, 'messages')
     let reply: Reply
-    if (session.uncertain) {
+    const { peopleCount, startTime, durationMinutes, customerName, customerPhone } = session.draft
+    const hasBookingDraft = Boolean(peopleCount || startTime || durationMinutes || customerName || customerPhone)
+    const faq = !session.uncertain && !session.booking && session.stage !== 'confirm' && !hasBookingDraft
+      ? findFaqAnswer(config.faqs, text) : undefined
+    if (faq) {
+      reply = buildReply(session, 'asking', faq)
+    } else if (session.uncertain) {
       reply = buildReply(session, 'unavailable', 'Dạ, em chưa xác minh được kết quả lần đặt vừa rồi. Khách iu liên hệ nhân viên để kiểm tra trước khi đặt lại nha.')
     } else if (session.booking) {
       if (!/^(?:ghi chú|lưu ý|setup|set up|mở máy lạnh|bật máy lạnh|chuẩn bị|thêm mic|thêm micro|cho anh|cho em)(?:\s|:|$)/iu.test(text) || !session.ownerProof || !session.bookingId)
@@ -110,6 +172,7 @@ router.post('/messages', async (req, res) => {
           session.ownerProof = result.bookingOwnerProof
           session.booking = { code: String(result.booking.bookingCode), startTime: result.booking.startTime, endTime: result.booking.endTime }
           session.uncertain = false
+          await recordMetric(day, 'bookings')
           reply = buildReply(session, 'booked', 'Dạ, đặt box thành công! Mã đặt phòng của mình là ' + session.booking.code + '. Khách iu có yêu cầu setup máy lạnh, micro hay gì khác không ạ?', session.booking)
         } catch (error) {
           if ((error as any)?.status === 409) {
@@ -146,6 +209,7 @@ router.post('/messages', async (req, res) => {
           return res.json(reply)
         }
         try {
+          if (process.env.OPENAI_API_KEY) await recordMetric(day, 'aiCalls')
           const extracted = await extractIntent(prompt)
           if (extracted.cost !== undefined && extracted.cost <= reserve) await usage().updateOne({ _id: 'budget:' + month }, { $inc: { count: extracted.cost - reserve } }, { writeConcern: { w: 'majority', j: true } })
           else if (extracted.cost !== undefined) { await usage().updateOne({ _id: 'budget:' + month }, { $max: { count: MONTHLY_MICRO_USD } }, { writeConcern: { w: 'majority', j: true } }); throw new Error('BUDGET_ACCOUNTING_UNCERTAIN') }
