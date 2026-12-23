@@ -146,11 +146,11 @@ class OnlineBookingService {
 
     const now = new Date()
 
-    // Không cho đặt quá khứ (ít nhất 30 phút trước)
-    const minAdvanceTime = 30 * 60 * 1000 // 30 phút
+    // Khách có thể đặt trước ít nhất 15 phút
+    const minAdvanceTime = 15 * 60 * 1000 // 15 phút
     if (startTime < new Date(now.getTime() + minAdvanceTime)) {
       throw new ErrorWithStatus({
-        message: 'Không thể đặt phòng trong vòng 30 phút tới',
+        message: 'Không thể đặt phòng trong vòng 15 phút tới',
         status: HTTP_STATUS_CODE.BAD_REQUEST
       })
     }
