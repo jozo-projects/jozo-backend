@@ -703,13 +703,15 @@ export const searchSongs = async (req: Request, res: Response, next: NextFunctio
         )
 
         const searchPromise = searchYoutube(q, { limit: parsedLimit })
+        let timeout: ReturnType<typeof setTimeout> | undefined
         const timeoutPromise = new Promise<never>((_, reject) => {
-          setTimeout(() => {
+          timeout = setTimeout(() => {
             reject(new Error(`YouTube search timeout after ${YT_SEARCH_TIMEOUT}ms`))
           }, YT_SEARCH_TIMEOUT)
         })
 
-        const result = await Promise.race([searchPromise, timeoutPromise])
+        const result = await Promise.race([searchPromise, timeoutPromise]).finally(() => { if (timeout !== undefined) clearTimeout(timeout) })
+        if (result.unavailable) throw new Error('YouTube search temporarily unavailable')
         const searchDuration = Date.now() - startTime
         console.log(
           `[search-songs] query="${q}" videos=${result.videos?.length ?? 0} duration=${searchDuration}ms requestId=${requestId}`
@@ -888,7 +890,7 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
     const cachedResult = await redis.get(cacheKey)
     if (cachedResult) {
       const cachedData = JSON.parse(cachedResult)
-      return res.status(HTTP_STATUS_CODE.OK).json({
+      if (Array.isArray(cachedData?.songs) && cachedData.songs.length) return res.status(HTTP_STATUS_CODE.OK).json({
         message: SONG_QUEUE_MESSAGES.SEARCH_SONGS_SUCCESS,
         result: {
           ...cachedData,
@@ -914,7 +916,7 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
         const retryCachedResult = await redis.get(cacheKey)
         if (retryCachedResult) {
           const cachedData = JSON.parse(retryCachedResult)
-          return res.status(HTTP_STATUS_CODE.OK).json({
+          if (Array.isArray(cachedData?.songs) && cachedData.songs.length) return res.status(HTTP_STATUS_CODE.OK).json({
             message: SONG_QUEUE_MESSAGES.SEARCH_SONGS_SUCCESS,
             result: {
               ...cachedData,
@@ -934,13 +936,18 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
 
     try {
       const searchPromise = searchYoutube(q, { limit: parsedLimit })
+      let timeout: ReturnType<typeof setTimeout> | undefined
       const timeoutPromise = new Promise<never>((_, reject) => {
-        setTimeout(() => {
+        timeout = setTimeout(() => {
           reject(new Error(`YouTube search timeout after ${YT_SEARCH_TIMEOUT}ms`))
         }, YT_SEARCH_TIMEOUT)
       })
 
-      const result = await Promise.race([searchPromise, timeoutPromise])
+      const result = await Promise.race([searchPromise, timeoutPromise]).finally(() => { if (timeout !== undefined) clearTimeout(timeout) })
+      if (result.unavailable) throw new ErrorWithStatus({
+        message: 'Tìm kiếm YouTube tạm thời không khả dụng. Vui lòng thử lại.',
+        status: HTTP_STATUS_CODE.SERVICE_UNAVAILABLE
+      })
 
       if (!result?.videos || !Array.isArray(result.videos)) {
         throw new Error('YouTube search returned invalid result (missing or empty videos)')
@@ -975,7 +982,7 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
       }
 
       // Lưu vào cache
-      await redis.setex(cacheKey, CACHE_TTL, JSON.stringify(responseData))
+      if (prioritizedVideos.length) await redis.setex(cacheKey, CACHE_TTL, JSON.stringify(responseData))
 
       // Xóa lock
       await redis.del(lockKey)
@@ -1008,6 +1015,8 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
         safeMessage,
         error instanceof Error ? error.stack : error
       )
+
+      if (error instanceof ErrorWithStatus && error.status === HTTP_STATUS_CODE.SERVICE_UNAVAILABLE) return next(error)
 
       if (is429) {
         await redis.setex(rateLimitKey, RATE_LIMIT_CACHE_TTL, '1')
