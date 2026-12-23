@@ -362,7 +362,10 @@ class RoomMusicServices {
       // Try to get from cache first
       const cachedResults = await this.cacheService.get(cacheKey)
       if (cachedResults) {
-        return JSON.parse(cachedResults)
+        try {
+          const cached = JSON.parse(cachedResults)
+          if (Array.isArray(cached) && cached.length) return cached
+        } catch { /* Retry stale/malformed or empty cache entries. */ }
       }
 
       // If keyword is too short, return trending searches
@@ -374,7 +377,7 @@ class RoomMusicServices {
       const searchResults = await this.searchService.search(keyword, isKaraoke)
 
       // Cache results
-      await this.cacheService.setex(cacheKey, 3600, JSON.stringify(searchResults))
+      if (searchResults.length) await this.cacheService.setex(cacheKey, 3600, JSON.stringify(searchResults))
 
       // Update trending searches
       await this.updateSearchTrends(searchResults[0], isKaraoke ? 'karaoke' : 'song')
@@ -386,12 +389,30 @@ class RoomMusicServices {
     }
   }
 
+  private parseSearchTrends(raw: string | null): { keyword: string; count: number }[] {
+    if (!raw) return []
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return []
+    }
+    if (!Array.isArray(parsed)) return []
+    return parsed.flatMap((item) => {
+      const keyword = typeof item === 'string' ? item.trim() : typeof item?.keyword === 'string' ? item.keyword.trim() : ''
+      if (!keyword) return []
+      const count = Number.isSafeInteger(item?.count) && item.count > 0 ? item.count : 1
+      return [{ keyword, count }]
+    })
+  }
+
   private async getTrendingSearches(isKaraoke: boolean): Promise<string[]> {
     const trendingKey = isKaraoke ? 'trending_karaoke_searches' : 'trending_music_searches'
     const cachedTrending = await this.cacheService.get(trendingKey)
 
-    if (cachedTrending) {
-      return JSON.parse(cachedTrending)
+    const trending = this.parseSearchTrends(cachedTrending)
+    if (trending.length) {
+      return trending.slice(0, 15).map((item) => item.keyword)
     }
 
     return isKaraoke
@@ -399,27 +420,23 @@ class RoomMusicServices {
       : ['BLACKPINK', 'BTS', 'Sơn Tùng MTP', 'Bích Phương', 'Đen Vâu']
   }
 
-  private async updateSearchTrends(keyword: string, type: 'karaoke' | 'song'): Promise<void> {
+  private async updateSearchTrends(keyword: string | undefined, type: 'karaoke' | 'song'): Promise<void> {
+    if (typeof keyword !== 'string' || !keyword.trim()) return
+    keyword = keyword.trim()
     try {
       const trendingKey = type === 'karaoke' ? 'trending_karaoke_searches' : 'trending_music_searches'
       const trending = await this.cacheService.get(trendingKey)
-      let trendingList: { keyword: string; count: number }[] = []
+      let trendingList = this.parseSearchTrends(trending)
+      const normalizedKeyword = keyword.toLowerCase()
+      const existingIndex = trendingList.findIndex((item) => item.keyword.toLowerCase() === normalizedKeyword)
 
-      if (trending) {
-        trendingList = JSON.parse(trending)
-        const existingIndex = trendingList.findIndex((item) => item.keyword.toLowerCase() === keyword.toLowerCase())
-
-        if (existingIndex >= 0) {
-          trendingList[existingIndex].count += 1
-        } else {
-          trendingList.push({ keyword, count: 1 })
-        }
-
-        trendingList.sort((a, b) => b.count - a.count)
-        trendingList = trendingList.slice(0, 15)
+      if (existingIndex >= 0) {
+        trendingList[existingIndex].count += 1
       } else {
-        trendingList = [{ keyword, count: 1 }]
+        trendingList.push({ keyword, count: 1 })
       }
+      trendingList.sort((a, b) => b.count - a.count)
+      trendingList = trendingList.slice(0, 15)
 
       await this.cacheService.setex(trendingKey, 24 * 3600, JSON.stringify(trendingList))
     } catch (error) {
