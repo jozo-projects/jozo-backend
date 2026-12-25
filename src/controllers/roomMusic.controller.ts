@@ -846,7 +846,7 @@ export const searchLocalSongs = async (req: Request, res: Response, next: NextFu
 export const searchRemoteSongs = async (req: Request, res: Response, next: NextFunction) => {
   const { q, limit = '30' } = req.query
   const parsedLimit = parseInt(limit as string, 10)
-  const YT_SEARCH_TIMEOUT = 20000 // 20 giây timeout
+  const YT_SEARCH_TIMEOUT = 7000 // Leave transport margin for Control 0.7
 
   // Validate search query
   if (!q || typeof q !== 'string') {
@@ -868,6 +868,17 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
     )
   }
 
+  const searchCancellation = new AbortController()
+  let disconnected = false
+  const onClose = () => {
+    if (!res.writableEnded) {
+      disconnected = true
+      searchCancellation.abort()
+    }
+  }
+  res.once('close', onClose)
+  if (res.destroyed) onClose()
+
   try {
     const startTime = Date.now()
     const cacheKey = `remote_search:${q.toLowerCase().trim()}:${parsedLimit}`
@@ -877,6 +888,7 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
     // Kiểm tra cache "đang bị rate limit" (prod hay gặp 429) — trả 503 ngay, không gọi yt-search
     const rateLimitKey = `remote_search_429:${q.toLowerCase().trim()}:${parsedLimit}`
     const rateLimitCached = await redis.get(rateLimitKey)
+    if (disconnected) return
     if (rateLimitCached) {
       return next(
         new ErrorWithStatus({
@@ -888,6 +900,7 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
 
     // Kiểm tra cache trước
     const cachedResult = await redis.get(cacheKey)
+    if (disconnected) return
     if (cachedResult) {
       const cachedData = JSON.parse(cachedResult)
       if (Array.isArray(cachedData?.songs) && cachedData.songs.length) return res.status(HTTP_STATUS_CODE.OK).json({
@@ -901,49 +914,21 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
       })
     }
 
-    // Kiểm tra xem có request đang chạy không (tránh duplicate requests)
-    const lockKey = `remote_search_lock:${q.toLowerCase().trim()}:${parsedLimit}`
-    const lockExists = await redis.exists(lockKey)
-    const POLL_INTERVAL_MS = 1500
-    const MAX_WAIT_FOR_CACHE_MS = 25000 // ~25s, nhiều hơn YT_SEARCH_TIMEOUT để đợi request đầu hoàn thành
-
-    if (lockExists) {
-      // Poll cache thay vì chạy thêm yt-search trùng → request sau đợi và dùng kết quả cache từ request đầu
-      let waited = 0
-      while (waited < MAX_WAIT_FOR_CACHE_MS) {
-        await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
-        waited += POLL_INTERVAL_MS
-        const retryCachedResult = await redis.get(cacheKey)
-        if (retryCachedResult) {
-          const cachedData = JSON.parse(retryCachedResult)
-          if (Array.isArray(cachedData?.songs) && cachedData.songs.length) return res.status(HTTP_STATUS_CODE.OK).json({
-            message: SONG_QUEUE_MESSAGES.SEARCH_SONGS_SUCCESS,
-            result: {
-              ...cachedData,
-              source: 'remote',
-              cached: true,
-              duration: Date.now() - startTime
-            }
-          })
-        }
-        const stillLocked = await redis.exists(lockKey)
-        if (!stillLocked) break // request đầu đã xong (lỗi hoặc timeout), mình chạy tiếp
-      }
-    }
-
-    // Set lock để tránh duplicate requests
-    await redis.setex(lockKey, 30, '1') // Lock trong 30 giây
+    // Provider-level single-flight shares one in-process request and its deadline.
+    // The old Redis polling loop could block a tablet for up to 25 seconds.
 
     try {
-      const searchPromise = searchYoutube(q, { limit: parsedLimit })
+      const searchPromise = searchYoutube(q, { limit: parsedLimit, signal: searchCancellation.signal })
       let timeout: ReturnType<typeof setTimeout> | undefined
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeout = setTimeout(() => {
-          reject(new Error(`YouTube search timeout after ${YT_SEARCH_TIMEOUT}ms`))
+          reject(new ErrorWithStatus({ message: 'Tìm kiếm YouTube tạm thời không khả dụng. Vui lòng thử lại.', status: HTTP_STATUS_CODE.SERVICE_UNAVAILABLE }))
+          searchCancellation.abort()
         }, YT_SEARCH_TIMEOUT)
       })
 
       const result = await Promise.race([searchPromise, timeoutPromise]).finally(() => { if (timeout !== undefined) clearTimeout(timeout) })
+      if (disconnected) return
       if (result.unavailable) throw new ErrorWithStatus({
         message: 'Tìm kiếm YouTube tạm thời không khả dụng. Vui lòng thử lại.',
         status: HTTP_STATUS_CODE.SERVICE_UNAVAILABLE
@@ -966,6 +951,7 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
       }))
 
       const savedMap = await songService.getSavedSongsByVideoIds(videos.map((video) => video.video_id))
+      if (disconnected) return
 
       const prioritizedVideos = rankRemoteVideos(
         videos.map((video) => ({ ...video, is_saved: Boolean(savedMap[video.video_id]) })),
@@ -984,17 +970,13 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
       // Lưu vào cache
       if (prioritizedVideos.length) await redis.setex(cacheKey, CACHE_TTL, JSON.stringify(responseData))
 
-      // Xóa lock
-      await redis.del(lockKey)
-
+      if (disconnected) return
       res.status(HTTP_STATUS_CODE.OK).json({
         message: SONG_QUEUE_MESSAGES.SEARCH_SONGS_SUCCESS,
         result: responseData
       })
     } catch (error) {
-      // Xóa lock khi có lỗi
-      await redis.del(lockKey)
-
+      if (disconnected) return
       const errorDuration = Date.now() - startTime
       // yt-search có thể throw string, object (vd { statusCode, message }) hoặc Error — chuẩn hóa để log + trả client
       const rawMessage = (() => {
@@ -1036,8 +1018,12 @@ export const searchRemoteSongs = async (req: Request, res: Response, next: NextF
       )
     }
   } catch (error) {
-    console.error('[search-remote] Fatal error:', error)
-    next(error)
+    if (!disconnected) {
+      console.error('[search-remote] Fatal error:', error)
+      next(error)
+    }
+  } finally {
+    res.removeListener('close', onClose)
   }
 }
 

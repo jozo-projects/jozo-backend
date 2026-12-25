@@ -18,7 +18,6 @@ const cache = redis as unknown as Record<'get' | 'exists' | 'setex' | 'del', jes
 const app = express().get('/search', searchRemoteSongs).use((error: any, _req: any, res: any, _next: any) => res.status(error.status ?? 500).json({ message: error.message }))
 
 const key = 'remote_search:test song:30'
-const lock = 'remote_search_lock:test song:30'
 const video = { videoId: 'abcdef12345', title: 'Test Song', seconds: 180, url: 'https://example.invalid', thumbnail: '', author: { name: 'Test Artist' }, views: 5 }
 
 beforeEach(() => {
@@ -34,7 +33,7 @@ it('returns 503 with no negative-cache write when both providers are unavailable
   const result = await request(app).get('/search').query({ q: 'test song' })
   expect(result.status).toBe(503)
   expect(cache.setex).not.toHaveBeenCalledWith(key, expect.anything(), expect.anything())
-  expect(cache.del).toHaveBeenCalledWith(lock)
+  expect(cache.exists).not.toHaveBeenCalled()
 })
 
 it('does not cache a genuine empty result either', async () => {
@@ -43,7 +42,7 @@ it('does not cache a genuine empty result either', async () => {
   expect(result.status).toBe(200)
   expect(result.body.result.songs).toEqual([])
   expect(cache.setex).not.toHaveBeenCalledWith(key, expect.anything(), expect.anything())
-  expect(cache.del).toHaveBeenCalledWith(lock)
+  expect(cache.exists).not.toHaveBeenCalled()
 })
 
 it('ignores the old empty cached list, queries again, and caches only recovered songs', async () => {
