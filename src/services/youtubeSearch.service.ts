@@ -1,9 +1,9 @@
 /**
- * Adapter YouTube search — chỉ dùng yt-search (để test).
+ * YouTube search: bounded, sequential providers with per-query single-flight.
  * Hỗ trợ tiếng Việt không dấu.
  */
 
-import yts from 'yt-search'
+import { runYtSearch } from './ytSearchWorker.service'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 export interface YoutubeSearchVideo {
@@ -256,12 +256,22 @@ async function searchInnertube(query: string, limit: number): Promise<YoutubeSea
   return { videos: dedupAndLimit(videos, limit) }
 }
 
-const HEDGE_MS = 900
-const PRIMARY_TIMEOUT_MS = 4000
-const BACKUP_TIMEOUT_MS = 6000
-const COOLDOWN_MS = 5 * 60_000
+export const SEARCH_BUDGET_MS = 6500
+const PRIMARY_TIMEOUT_MS = 3500
+const BACKUP_TIMEOUT_MS = 5500
+const MIN_PRIMARY_BUDGET_MS = 1000
+const MIN_BACKUP_BUDGET_MS = 1200
+const TIMEOUT_COOLDOWN_MS = 30_000
+const DENIED_COOLDOWN_MS = 5 * 60_000
 const MAX_PRIMARY_INFLIGHT = 3
 const MAX_BACKUP_INFLIGHT = 3
+const MAX_SEARCH_INFLIGHT = 3
+// Allow 20 rooms to submit together without rejecting healthy traffic.
+const MAX_PENDING_SEARCHES = 24
+let activeSearches = 0
+let backupFailures = 0
+let backupBlockedUntil = 0
+let backupProbing = false
 let blockedUntil = 0
 let consecutiveFailures = 0
 let generation = 0
@@ -273,24 +283,30 @@ class SearchTimeout extends Error {
   constructor() { super('YouTube search timeout') }
 }
 
-async function bounded<T>(request: Promise<T>, ms: number, onTimeout?: () => void): Promise<T> {
+async function bounded<T>(request: Promise<T>, ms: number, onStop?: () => void, signal?: AbortSignal): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
   try {
     return await Promise.race([request, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        reject(new SearchTimeout())
-        onTimeout?.()
-      }, ms)
+      const stop = (error: Error) => {
+        reject(error)
+        onStop?.()
+      }
+      onAbort = () => stop(new Error('Search cancelled'))
+      timer = setTimeout(() => stop(new SearchTimeout()), ms)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      if (signal?.aborted) onAbort()
     })])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
+    if (onAbort) signal?.removeEventListener('abort', onAbort)
   }
 }
 
 type ProviderResult = YoutubeSearchResult | null
 const unavailable = (): YoutubeSearchResult => ({ videos: [], unavailable: true })
 
-async function primary(query: string, limit: number, probe: boolean): Promise<ProviderResult> {
+async function primary(query: string, limit: number, probe: boolean, timeoutMs: number, signal: AbortSignal): Promise<ProviderResult> {
   const epoch = generation
   const start = Date.now()
   const controller = new AbortController()
@@ -299,7 +315,8 @@ async function primary(query: string, limit: number, probe: boolean): Promise<Pr
   // Release capacity only when the real operation settles, not when its wrapper times out.
   void raw.then(() => { primaryInFlight-- }, () => { primaryInFlight-- })
   try {
-    const result = await bounded(raw, PRIMARY_TIMEOUT_MS, () => controller.abort())
+    const result = await bounded(raw, timeoutMs, () => controller.abort(), signal)
+    if (signal.aborted) return null
     if (generation === epoch) {
       blockedUntil = consecutiveFailures = 0
       if (probe) console.info('[innertube] recovered')
@@ -307,15 +324,22 @@ async function primary(query: string, limit: number, probe: boolean): Promise<Pr
     if (process.env.NODE_ENV === 'development') console.info(`[innertube] ${Date.now() - start}ms`)
     return result
   } catch (error) {
+    if (signal.aborted) return null // Obsolete query is not a provider failure.
     const e = error as { status?: number; statusCode?: number; message?: string }
+    // A caller that spent most of its budget in the queue cannot establish
+    // that a provider is unhealthy merely because its shortened deadline hit.
+    if (error instanceof SearchTimeout && timeoutMs < PRIMARY_TIMEOUT_MS) {
+      console.warn('[innertube] request budget exhausted', { timeoutMs })
+      return null
+    }
     const denied = e?.status === 403 || e?.statusCode === 403 || /status code 403\b/i.test(e?.message || '')
     if (generation === epoch) {
       consecutiveFailures++
       if (probe || consecutiveFailures >= 3) {
         generation++ // Ignore late completions from before the cooldown.
-        blockedUntil = Date.now() + COOLDOWN_MS
+        blockedUntil = Date.now() + (denied ? DENIED_COOLDOWN_MS : TIMEOUT_COOLDOWN_MS)
         innertubePromise = null
-        console.warn('[innertube] paused for 5 minutes')
+        console.warn('[innertube] paused', { cooldownMs: denied ? DENIED_COOLDOWN_MS : TIMEOUT_COOLDOWN_MS })
       }
     }
     console.warn(`[innertube] ${denied ? '403' : error instanceof SearchTimeout ? 'timeout' : 'failed'} after ${Date.now() - start}ms`)
@@ -325,18 +349,33 @@ async function primary(query: string, limit: number, probe: boolean): Promise<Pr
   }
 }
 
-async function backup(query: string, limit: number): Promise<ProviderResult> {
-  // yt-search exposes no AbortSignal or request handle. Keep a slot occupied
-  // until its actual promise settles; a hung request cannot spawn endless work.
-  if (backupInFlight >= MAX_BACKUP_INFLIGHT) return null
-  backupInFlight++
-  const raw = Promise.resolve().then(() => searchBackup(query, limit))
-  void raw.then(() => { backupInFlight-- }, () => { backupInFlight-- })
-  try {
-    return await bounded(raw, BACKUP_TIMEOUT_MS)
-  } catch (error) {
-    console.warn('[yt-search] unavailable:', (error as Error)?.message ?? error)
+async function backup(query: string, limit: number, timeoutMs: number, signal: AbortSignal): Promise<ProviderResult> {
+  if (signal.aborted || backupInFlight >= MAX_BACKUP_INFLIGHT || Date.now() < backupBlockedUntil || backupProbing || timeoutMs < MIN_BACKUP_BUDGET_MS) {
     return null
+  }
+  const probe = backupBlockedUntil !== 0
+  if (probe) backupProbing = true
+  backupInFlight++
+  const started = Date.now()
+  try {
+    const result = await searchBackup(query, limit, timeoutMs, signal)
+    if (signal.aborted) return null
+    backupFailures = backupBlockedUntil = 0
+    return result
+  } catch (error) {
+    if (signal.aborted) return null
+    if ((error as Error)?.message === 'YouTube search timeout' && timeoutMs < BACKUP_TIMEOUT_MS) {
+      console.warn('[yt-search] request budget exhausted', { timeoutMs })
+      return null
+    }
+    backupFailures++
+    if (probe || backupFailures >= 2) backupBlockedUntil = Date.now() + TIMEOUT_COOLDOWN_MS
+    console.warn('[yt-search] unavailable:', (error as Error)?.message ?? error, { durationMs: Date.now() - started, backupInFlight })
+    return null
+  } finally {
+    // runYtSearch settles only after its worker has terminated.
+    backupInFlight--
+    if (probe) backupProbing = false
   }
 }
 
@@ -347,32 +386,124 @@ function combine(first: ProviderResult, second: ProviderResult): YoutubeSearchRe
   return first && second ? { videos: [] } : unavailable()
 }
 
-export async function searchYoutube(query: string, options: { limit?: number } = {}): Promise<YoutubeSearchResult> {
-  const limit = Math.min(Math.max(options.limit ?? DEFAULT_LIMIT, 1), 30)
-  const normalized = restoreVietnameseDiacritics(query)
-  if (probing || Date.now() < blockedUntil || primaryInFlight >= MAX_PRIMARY_INFLIGHT) {
-    const result = await backup(normalized, limit)
-    return result?.videos.length ? result : unavailable()
-  }
-  probing = blockedUntil !== 0
-  const first = primary(normalized, limit, probing)
-  const early = await bounded(first, HEDGE_MS).catch(() => undefined)
-  if (early?.videos.length) return early
-  // Start backup immediately on an empty/failed primary, or hedge after 900ms.
-  const second = backup(normalized, limit)
-  if (early !== undefined) return combine(early, await second)
-  const winner = await Promise.race([first, second])
-  if (winner?.videos.length) return winner
-  const [main, fallback] = await Promise.all([first, second])
-  return combine(main, fallback)
+type Pending = { grant: () => void }
+type SharedSearch = {
+  controller: AbortController
+  promise: Promise<YoutubeSearchResult>
+  subscribers: number
+  settled: boolean
+}
+const pending: Pending[] = []
+const sharedSearches = new Map<string, SharedSearch>()
+
+function releaseSearch() {
+  const next = pending.shift()
+  if (next) next.grant()
+  else activeSearches--
 }
 
-async function searchBackup(normalizedQuery: string, limit: number): Promise<YoutubeSearchResult> {
+function acquireSearch(deadline: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted || deadline <= Date.now()) return Promise.resolve(false)
+  if (activeSearches < MAX_SEARCH_INFLIGHT) {
+    activeSearches++
+    return Promise.resolve(true)
+  }
+  if (pending.length >= MAX_PENDING_SEARCHES) return Promise.resolve(false)
+  return new Promise(resolve => {
+    let finished = false
+    let timer: ReturnType<typeof setTimeout>
+    const finish = (granted: boolean) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+      if (!granted) {
+        const index = pending.indexOf(entry)
+        if (index !== -1) pending.splice(index, 1)
+      }
+      resolve(granted)
+    }
+    const entry: Pending = { grant: () => finish(true) }
+    const onAbort = () => finish(false)
+    timer = setTimeout(onAbort, Math.max(0, deadline - Date.now()))
+    pending.push(entry)
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) onAbort()
+  })
+}
+
+async function performSearch(query: string, limit: number, deadline: number, signal: AbortSignal): Promise<YoutubeSearchResult> {
+  if (!await acquireSearch(deadline, signal)) {
+    if (!signal.aborted) console.warn('[youtube-search] admission expired or busy', { activeSearches, queued: pending.length })
+    return unavailable()
+  }
+  const remaining = (cap: number) => Math.min(cap, Math.max(0, deadline - Date.now()))
+  try {
+    if (signal.aborted || remaining(PRIMARY_TIMEOUT_MS) < MIN_PRIMARY_BUDGET_MS) return unavailable()
+    if (probing || Date.now() < blockedUntil || primaryInFlight >= MAX_PRIMARY_INFLIGHT) {
+      const result = await backup(query, limit, remaining(BACKUP_TIMEOUT_MS), signal)
+      return !signal.aborted && result?.videos.length ? result : unavailable()
+    }
+
+    probing = blockedUntil !== 0
+    const first = await primary(query, limit, probing, remaining(PRIMARY_TIMEOUT_MS), signal)
+    if (signal.aborted) return unavailable()
+    if (first?.videos.length) return first
+    // No hedging. Cancellation of an obsolete query must not start fallback.
+    const second = await backup(query, limit, remaining(BACKUP_TIMEOUT_MS), signal)
+    return signal.aborted ? unavailable() : combine(first, second)
+  } finally {
+    releaseSearch()
+  }
+}
+
+export function searchYoutube(query: string, options: { limit?: number; signal?: AbortSignal } = {}): Promise<YoutubeSearchResult> {
+  const { signal } = options
+  if (signal?.aborted) return Promise.resolve(unavailable())
+  const limit = Math.min(Math.max(options.limit ?? DEFAULT_LIMIT, 1), 30)
+  const normalized = restoreVietnameseDiacritics(query.trim().replace(/\s+/g, ' '))
+  const key = JSON.stringify([normalized.toLowerCase(), limit])
+  let shared = sharedSearches.get(key)
+  if (!shared) {
+    const controller = new AbortController()
+    const promise = performSearch(normalized, limit, Date.now() + SEARCH_BUDGET_MS, controller.signal)
+    const entry: SharedSearch = { controller, promise, subscribers: 0, settled: false }
+    const finish = () => {
+      entry.settled = true
+      if (sharedSearches.get(key) === entry) sharedSearches.delete(key)
+    }
+    sharedSearches.set(key, entry)
+    void promise.then(finish, finish)
+    shared = entry
+  }
+  const entry = shared
+  entry.subscribers++
+  return new Promise((resolve, reject) => {
+    let finished = false
+    const release = () => {
+      if (finished) return false
+      finished = true
+      signal?.removeEventListener('abort', onAbort)
+      entry.subscribers--
+      if (!entry.settled && entry.subscribers === 0) {
+        if (sharedSearches.get(key) === entry) sharedSearches.delete(key)
+        entry.controller.abort()
+      }
+      return true
+    }
+    const onAbort = () => { if (release()) resolve(unavailable()) }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    void entry.promise.then(
+      value => { if (release()) resolve(value) },
+      error => { if (release()) reject(error) }
+    )
+    if (signal?.aborted) onAbort()
+  })
+}
+
+async function searchBackup(normalizedQuery: string, limit: number, timeoutMs: number, signal: AbortSignal): Promise<YoutubeSearchResult> {
   const start = Date.now()
-  // This version of yt-search supports MAX_RETRY_ATTEMPTS but not cancellation.
-  // Limit its internal retry fan-out to one retry under sustained failures.
-  const options = { query: normalizedQuery, MAX_RETRY_ATTEMPTS: 1 }
-  const ytsResult = await yts.search(options)
+  const ytsResult = await runYtSearch(normalizedQuery, timeoutMs, signal)
   const fromYts: YoutubeSearchVideo[] = []
   if (ytsResult?.videos?.length) {
     for (const v of ytsResult.videos) {
