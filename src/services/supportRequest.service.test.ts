@@ -1,3 +1,6 @@
+jest.mock('~/services/database.service', () => ({ __esModule: true, default: { supportRequests: {} } }))
+jest.mock('~/services/roomMusic.service', () => ({ roomMusicEventEmitter: { emit: jest.fn() } }))
+
 import { SupportRequestStatus } from '~/models/schemas/SupportRequest.schema'
 import {
   acknowledgeSupportRequestById,
@@ -16,22 +19,24 @@ describe('support request persistence service', () => {
     const first = await createSupportRequestRecord('101', { collection, now: () => createdAt })
     const second = await createSupportRequestRecord('101', { collection, now: () => createdAt })
 
+    expect(+first.expiresAt - +createdAt).toBe(10_000)
     expect(first.requestId).not.toBe(second.requestId)
     expect(insertOne).toHaveBeenCalledTimes(2)
     expect(insertOne.mock.calls[0][0]).toMatchObject({ roomId: '101', status: SupportRequestStatus.Pending })
   })
 
-  it('acknowledges atomically using a pending and unexpired filter', async () => {
+  it('acknowledges atomically including late acknowledgement after timeout', async () => {
     const updated = {
       requestId: 'req-1',
       roomId: '101',
       status: SupportRequestStatus.Acknowledged,
+      timedOutAt: new Date(+createdAt + 120_000),
       acknowledgedBy: actor
     }
     const findOneAndUpdate = jest.fn().mockResolvedValue(updated)
     const result = await acknowledgeSupportRequestById('req-1', actor, {
       collection: { findOneAndUpdate } as never,
-      now: () => createdAt
+      now: () => new Date(+createdAt + 125_000)
     })
 
     expect(result).toEqual(updated)

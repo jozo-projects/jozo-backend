@@ -1,3 +1,7 @@
+import { roomMusicEventEmitter } from '~/services/roomMusic.service'
+jest.mock('~/services/database.service', () => ({ __esModule: true, default: { supportRequests: {} } }))
+jest.mock('~/services/roomMusic.service', () => ({ roomMusicEventEmitter: { emit: jest.fn() } }))
+
 import { SupportRequestStatus } from '~/models/schemas/SupportRequest.schema'
 import {
   expirePendingSupportRequests,
@@ -7,7 +11,7 @@ import {
 } from '~/services/supportRequest.service'
 
 describe('support request recovery and expiry', () => {
-  const now = new Date('2026-09-21T10:01:00.000Z')
+  const now = new Date('2026-09-21T10:02:00.000Z')
 
   it('loads active requests across all rooms in one query', async () => {
     const toArray = jest.fn().mockResolvedValue([{ requestId: 'req-1', roomId: '101' }])
@@ -17,13 +21,32 @@ describe('support request recovery and expiry', () => {
     expect(find).toHaveBeenCalledWith({ status: { $in: [SupportRequestStatus.Pending, SupportRequestStatus.NotSupported, SupportRequestStatus.Acknowledged] } })
   })
 
+  it('emits once at 120000ms, never at 119999ms or on repeat scans', async () => {
+    const createdAt = new Date(now.getTime() - 120_000)
+    const pending = { requestId: 'boundary', createdAt, status: SupportRequestStatus.Pending }
+    const find = ({ createdAt: { $lte } }: { createdAt: { $lte: Date } }) => ({
+      toArray: async () => createdAt <= $lte ? [pending] : []
+    })
+    // A stale second read loses the atomic pending-status update.
+    const findOneAndUpdate = jest.fn().mockResolvedValueOnce({ ...pending, status: SupportRequestStatus.NotSupported })
+      .mockResolvedValue(null)
+    const scan = (time: number) => expirePendingSupportRequests({
+      collection: { find, findOneAndUpdate } as never, now: () => new Date(time)
+    })
+    expect(await scan(+now - 1)).toHaveLength(0)
+    expect(findOneAndUpdate).not.toHaveBeenCalled()
+    expect(await scan(+now)).toHaveLength(1)
+    expect(await scan(+now + 10000)).toHaveLength(0)
+    expect(roomMusicEventEmitter.emit).toHaveBeenCalledTimes(1)
+  })
+
   it('logs a timeout for pending requests without hiding them', async () => {
     const pending = {
       requestId: 'req-1',
       roomId: '101',
       status: SupportRequestStatus.Pending,
       createdAt: new Date('2026-09-21T10:00:00.000Z'),
-      expiresAt: new Date('2026-09-21T10:00:09.000Z')
+      expiresAt: new Date('2026-09-21T10:00:10.000Z')
     }
     const findOneAndUpdate = jest.fn().mockResolvedValue({ ...pending, timedOutAt: now })
     const find = jest.fn().mockReturnValue({ toArray: jest.fn().mockResolvedValue([pending]) })

@@ -1,10 +1,10 @@
-import { SUPPORT_REQUEST_ADMIN_NO_ACTION_MS } from '~/models/schemas/SupportRequest.schema'
 import { expirePendingSupportRequests } from '~/services/supportRequest.service'
 import { Logger } from '~/utils/logger'
 
-const SUPPORT_REQUEST_EXPIRY_INTERVAL_MS = SUPPORT_REQUEST_ADMIN_NO_ACTION_MS
+const SUPPORT_REQUEST_EXPIRY_INTERVAL_MS = 10_000
 const logger = new Logger('SupportRequestScheduler')
 
+let sweeping = false
 let expiryTimer: ReturnType<typeof setInterval> | undefined
 
 export async function processExpiredSupportRequests() {
@@ -20,10 +20,16 @@ export function startSupportRequestScheduler() {
     return
   }
 
-  expiryTimer = setInterval(() => {
-    processExpiredSupportRequests().catch((error) => {
+  expiryTimer = setInterval(async () => {
+    if (sweeping) return
+    sweeping = true
+    try {
+      await processExpiredSupportRequests()
+    } catch (error) {
       logger.error('Failed to expire support requests', error)
-    })
+    } finally {
+      sweeping = false
+    }
   }, SUPPORT_REQUEST_EXPIRY_INTERVAL_MS)
 }
 

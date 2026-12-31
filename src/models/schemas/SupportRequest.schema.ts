@@ -3,8 +3,8 @@ import { ObjectId } from 'mongodb'
 /** Thời gian khách thấy countdown chờ staff xác nhận trên control. */
 export const SUPPORT_REQUEST_CUSTOMER_WAIT_MS = 10_000
 
-/** Mốc tracking nội bộ: sau 1 phút staff chưa thao tác xác nhận. */
-export const SUPPORT_REQUEST_ADMIN_NO_ACTION_MS = 60_000
+/** Mốc tracking nội bộ: sau 2 phút staff chưa thao tác xác nhận. */
+export const SUPPORT_REQUEST_ADMIN_NO_ACTION_MS = 120_000
 
 export const SupportRequestStatus = {
   Pending: 'pending',
