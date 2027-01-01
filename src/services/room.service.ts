@@ -1,3 +1,6 @@
+import { withGameCapacityLock } from './gameCapacityLock'
+import { acquireBoardGate, BoardGate } from './boardGameGate'
+import { boardPending, boardEvent } from './boardPending'
 import { IAddRoomRequestBody } from '~/models/requests/Room.request'
 import databaseService from './database.service'
 import { IRoom, Room } from '~/models/schemas/Room.schema'
@@ -5,7 +8,7 @@ import { ObjectId } from 'mongodb'
 import { validateRoomServices } from '~/utils/roomServices'
 import { ROOM_MESSAGES } from '~/constants/messages'
 import { HTTP_STATUS_CODE } from '~/constants/httpStatus'
-import { RoomStatus } from '~/constants/enum'
+import { RoomStatus, RoomScheduleStatus } from '~/constants/enum'
 import { ErrorWithStatus } from '~/models/Error'
 import redis from './redis.service'
 import { roomMusicEventEmitter } from './roomMusic.service'
@@ -176,20 +179,32 @@ class RoomServices {
       }
     }
 
-    const result = await databaseService.rooms.updateOne(
+    const update = () => databaseService.rooms.updateOne(
       { _id: new ObjectId(id) },
-      {
-        $set: {
-          ...updateData,
-          updatedAt: new Date()
-        }
-      }
+      { $set: { ...updateData, updatedAt: new Date() } }
     )
-    return result
+    if (updateData.roomId === undefined && updateData.roomType === undefined) return update()
+    return this.guardBoardRoom(id, updateData, update)
+  }
+
+  private async guardBoardRoom<T>(id: string, patch: Partial<IRoom> | null, write: () => Promise<T>) {
+    const room = await this.getRoom(id)
+    const unchanged = patch && (patch.roomId === undefined || patch.roomId === room.roomId) &&
+      (patch.roomType === undefined || patch.roomType === room.roomType)
+    if (unchanged || (room.roomType !== 'board_game' && patch?.roomType !== 'board_game')) return write()
+    // Schedule creation, check-in and relocation already serialize on this lock.
+    return withGameCapacityLock(databaseService.roomDeviceAuthorizationStore, async () => {
+      const roomId = new ObjectId(id)
+      if (await databaseService.roomSchedule.findOne({roomId,status:RoomScheduleStatus.InUse}) ||
+          await boardPending().findOne({roomId,status:{$in:['pending','reserving']}})) {
+        throw new ErrorWithStatus({ status:409, message:'Hãy kết thúc phiên và xử lý đơn trước khi đổi mã, loại hoặc xóa bàn.' })
+      }
+      return write()
+    })
   }
 
   async deleteRoom(id: string) {
-    return await databaseService.rooms.deleteOne({ _id: new ObjectId(id) })
+    return this.guardBoardRoom(id,null,()=>databaseService.rooms.deleteOne({ _id: new ObjectId(id) }))
   }
 
   async solveRequest(roomId: string) {
@@ -199,10 +214,10 @@ class RoomServices {
     return true
   }
 
-  async listPendingOrderNotifications(): Promise<
+  async listPendingOrderNotifications(boardOnly = false): Promise<
     Array<{ type: 'new_order'; roomId: string; message: string; timestamp: number; orderData: any }>
   > {
-    const keys = await redis.keys('room_*_new_order_*')
+    const keys = boardOnly ? [] : await redis.keys('room_*_new_order_*')
     const out: Array<{ type: 'new_order'; roomId: string; message: string; timestamp: number; orderData: any }> = []
 
     for (const key of keys) {
@@ -226,6 +241,8 @@ class RoomServices {
       }
     }
 
+    const board = await boardPending().find({status:'pending'}).toArray()
+    out.push(...board.map(boardEvent))
     return out.sort((a, b) => a.timestamp - b.timestamp)
   }
 
@@ -273,23 +290,39 @@ class RoomServices {
       }
     }
 
+    if (/^bg-[a-f0-9]{64}$/.test(orderId)) {
+      const filter = { _id: orderId, code: notificationRoomId }
+      const pending = await boardPending().findOne(filter)
+      if (!pending) throw new ErrorWithStatus({ status: 404, message: 'Order not found' })
+      const release = await acquireBoardGate(String(pending.scheduleId), 'serve')
+      try {
+        const current = await boardPending().findOne(filter)
+        if (current?.status === 'served' && current.servedAt)
+          return { servedBy: current.servedBy ?? actorId, servedAt: current.servedAt, itemCount: 0 }
+        if (current?.status !== 'pending' || (await databaseService.bills.findOne({ scheduleId: pending.scheduleId })))
+          throw new ErrorWithStatus({ status: 409, message: 'Order is no longer pending' })
+        return await this.applyOrder(actorId, roomId, notificationRoomId, orderId, boardEvent(current), current.roomId, release)
+      } finally {
+        await release()
+      }
+    }
     const notificationKey = await this.findOrderNotificationKey(notificationRoomId, orderId)
-    if (!notificationKey) {
+    const raw = notificationKey && (await redis.get(notificationKey))
+    if (!notificationKey || !raw) {
       throw new ErrorWithStatus({
         message: 'Order notification not found or already served',
         status: HTTP_STATUS_CODE.NOT_FOUND
       })
     }
+    return this.applyOrder(actorId, roomId, notificationRoomId, notificationKey, JSON.parse(raw))
+  }
 
-    const raw = await redis.get(notificationKey)
-    if (!raw) {
-      throw new ErrorWithStatus({
-        message: 'Order notification not found or already served',
-        status: HTTP_STATUS_CODE.NOT_FOUND
-      })
-    }
-
-    const notification = JSON.parse(raw) as {
+  private async applyOrder(
+    actorId: string,
+    roomId: string,
+    notificationRoomId: string,
+    notificationKey: string,
+    notification: {
       notificationId?: string
       orderData?: {
         orderId?: string
@@ -300,8 +333,9 @@ class RoomServices {
         servedAt?: string
         customerInfo?: { roomScheduleId?: string }
       }
-    }
-
+    },
+    boardRoom?: ObjectId, gate?: BoardGate
+  ) {
     if (notification.orderData?.servedAt) {
       return {
         servedBy: actorId,
@@ -345,6 +379,11 @@ class RoomServices {
       !room ||
       !schedule ||
       schedule.roomId.toString() !== room._id!.toString() ||
+      (boardRoom &&
+        (!boardRoom.equals(room._id) ||
+          room.roomType !== 'board_game' ||
+          schedule.roomType !== 'board_game' ||
+          schedule.status !== 'in use')) ||
       schedule.status === 'finished' ||
       schedule.status === 'cancelled' ||
       (schedule.status !== 'in use' && schedule.endTime != null && schedule.endTime.getTime() <= Date.now())
@@ -356,19 +395,26 @@ class RoomServices {
     }
 
     // Use the persisted notification identity, never the caller's potentially different alias.
+    const write = <T>(work: () => Promise<T>) => gate ? gate.write(work) : work()
     const orderRef = notification.orderData?.orderId || notification.notificationId || notificationKey
     if (notification.orderData?.cart) {
       const cart = normalizeFnbOrder(notification.orderData.cart)
-      const saved = await fnbOrderService.upsertFnbOrder(roomScheduleId, cart, actorId, 'add', orderRef)
+      const saved = await write(() => fnbOrderService.upsertFnbOrder(roomScheduleId, cart, actorId, 'add', orderRef))
       if (!saved) {
         throw new ErrorWithStatus({ message: 'Order was not persisted', status: HTTP_STATUS_CODE.CONFLICT })
       }
       if (deltas.length > 0) {
-        await fnbSalesMovementService.logDeltas(deltas, 'karaoke', roomScheduleId, actorId, orderRef)
+        await write(() => fnbSalesMovementService.logDeltas(deltas, 'karaoke', roomScheduleId, actorId, orderRef))
       }
     }
 
-    await redis.del(notificationKey)
+    if (boardRoom) {
+      const done = await write(() => boardPending().updateOne(
+        { _id: notificationKey, status: 'pending' },
+        { $set: { status: 'served', servedAt, servedBy: actorId } }
+      ))
+      if (!done.matchedCount) throw new ErrorWithStatus({ status: 409, message: 'Order status changed' })
+    } else await redis.del(notificationKey)
 
     roomMusicEventEmitter.emit('admin_notification', {
       type: 'order_served',

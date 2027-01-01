@@ -218,9 +218,9 @@ export const solveOrderController = async (req: Request, res: Response, next: Ne
   }
 }
 
-export const getPendingOrderNotificationsController = async (_req: Request, res: Response, next: NextFunction) => {
+export const getPendingOrderNotificationsController = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const result = await roomServices.listPendingOrderNotifications()
+    const result = await roomServices.listPendingOrderNotifications(req.query.mode === 'board_game')
     res.status(HTTP_STATUS_CODE.OK).json({
       message: 'Pending order notifications fetched successfully',
       result

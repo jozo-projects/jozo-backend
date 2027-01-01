@@ -161,6 +161,8 @@ export class DatabaseService {
       await this.#db.collection('bills').createIndex({ endTime: 1 })
       await this.#db.collection('bills').createIndex({ scheduleId: 1, endTime: -1, createdAt: -1 })
       await this.#db.collection('bill_payment_method_logs').createIndex({ billId: 1, changedAt: 1 })
+      await this.#db.collection('board_fnb_notifications').createIndex({ status: 1, scheduleId: 1 })
+      await this.#db.collection('board_fnb_notifications').createIndex({ scope: 1, createdAt: -1 })
       await this.#db.collection('fnb_order_history').createIndex({ roomScheduleId: 1, completedAt: -1 })
       await this.#db.collection('revenue_audit_logs').createIndex({ entityType: 1, entityId: 1, changedAt: -1 })
       await this.#db.collection('revenue_audit_logs').createIndex({ changedAt: -1 })

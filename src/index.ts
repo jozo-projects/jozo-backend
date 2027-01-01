@@ -15,6 +15,7 @@ import controlReleaseRouter from '~/routes/controlRelease.routes'
 import billRouter from '~/routes/bill.routes'
 import clientCoffeeSessionOrderRouter from '~/routes/clientCoffeeSessionOrder.routes'
 import clientCoffeeSessionRouter from '~/routes/clientCoffeeSession.routes'
+import boardGameRouter from '~/routes/boardGame.routes'
 import clientFnbRouter from '~/routes/clientFnb.routes'
 import coffeePricingRouter from '~/routes/coffeePricing.routes'
 import coffeeSessionOrderRouter from '~/routes/coffeeSessionOrder.routes'
@@ -185,6 +186,7 @@ app.use('/revenue-settings', revenueSettingsRouter)
 app.use('/quiz', quizRouter)
 app.use('/shift-reminders', shiftReminderRouter)
 app.use('/recruitments', recruitmentRouter)
+app.use('/client/board-game', boardGameRouter)
 app.use('/client/fnb', clientFnbRouter)
 app.use('/client/coffee-sessions', clientCoffeeSessionRouter)
 app.use('/client/coffee-session-orders', clientCoffeeSessionOrderRouter)

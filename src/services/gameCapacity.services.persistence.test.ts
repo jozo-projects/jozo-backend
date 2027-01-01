@@ -21,6 +21,7 @@ it('serializes actual staff and online service booking writes on an isolated Mon
     await rooms.insertMany([{ _id: staffRoom, roomType: RoomType.Small, roomId: 1 }, { _id: onlineRoom, roomType: RoomType.Small, roomId: 2 }])
     jest.spyOn(databaseService, 'roomDeviceAuthorizationStore', 'get').mockReturnValue(db)
     jest.spyOn(databaseService, 'roomSchedule', 'get').mockReturnValue(schedules as never)
+    jest.spyOn(databaseService, 'bookingOwnerCredentials', 'get').mockReturnValue(db.collection('booking_owner_credentials'))
     jest.spyOn(databaseService, 'rooms', 'get').mockReturnValue(rooms as never)
     jest.spyOn(roomScheduleService as any, 'ensureNoOverlap').mockResolvedValue(undefined)
     jest.spyOn(onlineBookingService as any, 'validateBookingRequest').mockImplementation(() => {})
@@ -35,6 +36,8 @@ it('serializes actual staff and online service booking writes on an isolated Mon
     ])
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
     expect(results.filter(r => r.status === 'rejected')).toHaveLength(1)
+    expect(results.find(r => r.status === 'rejected')).toMatchObject({ reason: { status: 409 } })
+    expect(await db.collection('game_capacity_locks').countDocuments()).toBe(0)
     expect(await schedules.countDocuments()).toBe(1)
   } finally {
     jest.restoreAllMocks()

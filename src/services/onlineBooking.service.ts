@@ -335,6 +335,12 @@ class OnlineBookingService {
   }
 
   async createOnlineBooking(request: OnlineBookingRequest): Promise<any> {
+    if (typeof request.customerName !== 'string' || typeof request.customerPhone !== 'string') {
+      throw new ErrorWithStatus({ message: 'Tên hoặc số điện thoại không hợp lệ', status: HTTP_STATUS_CODE.BAD_REQUEST })
+    }
+    if (request.note != null && typeof request.note !== 'string') {
+      throw new ErrorWithStatus({ message: 'Ghi chú không hợp lệ', status: HTTP_STATUS_CODE.BAD_REQUEST })
+    }
     return withGameCapacityLock(databaseService.roomDeviceAuthorizationStore, () => this.createOnlineBookingLocked(request))
   }
 
