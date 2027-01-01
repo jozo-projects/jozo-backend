@@ -13,14 +13,16 @@ let db: Db
 jest.mock('~/services/database.service', () => ({ __esModule: true, default: {
   get rooms() { return db.collection('rooms') },
   get bookings() { return db.collection('bookings') },
+  get eventMedia() { return db.collection('event_media') },
   get roomSchedule() { return db.collection('room_schedules') },
   get bookingOwnerCredentials() { return db.collection('booking_owner_credentials') },
   get roomDeviceAuthorizationStore() { return db },
+  getCollection: (name: string) => db.collection(name),
   getRevenueLedgerStore: () => ({})
 } }))
 jest.mock('~/services/room.service', () => ({ emitBookingNotification: jest.fn(), emitScheduleChanged: jest.fn(), resolveRoomIndex: jest.fn(async () => '2'), assertRoomNotInMaintenance: jest.fn(), roomEventEmitter: { emit: jest.fn() } }))
 jest.mock('~/services/fnbOrder.service', () => ({ __esModule: true, default: { createFnbOrder: jest.fn(), upsertFnbOrder: jest.fn() } }))
-jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { del: jest.fn() } }))
+jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { del: jest.fn(), keys: jest.fn(async () => []) } }))
 jest.mock('~/services/membership.service', () => ({ __esModule: true, default: {} }))
 jest.mock('~/middlewares/rateLimiter.middleware', () => ({ bookingLimiter: () => (_q: any, _s: any, n: any) => n(), lookupLimiter: () => (_q: any, _s: any, n: any) => n(), updateLimiter: () => (_q: any, _s: any, n: any) => n() }))
 jest.mock('./roomDeviceAuthorization.routes', () => ({ requireAdminAccessToken: (_q: any, _s: any, n: any) => n() }))
@@ -240,4 +242,22 @@ it.each([123, {}])('rejects malformed staff roomType %j on both writes', async r
   await request(app).put('/room-schedule/' + body.result).send({ roomType }).expect(400)
   expect(await db.collection('game_capacity_locks').countDocuments()).toBe(0)
   await request(app).put('/room-schedule/' + body.result).send({ activityType: 'board-game' }).expect(200)
+})
+
+
+it('checks in a legacy Board Game schedule containing BSON null revisions without leaving either lock', async () => {
+  const { body } = await staffPost({ activityType: 'board-game' }).expect(201)
+  const schedules = db.collection('room_schedules')
+  const filter = { _id: new ObjectId(body.result) }
+  expect(await schedules.findOne(filter)).toMatchObject({ boardAccessRevision: 0, boardPinRevision: 0 })
+  await schedules.updateOne(filter, { $set: { boardAccessRevision: null, boardPinRevision: null } })
+  const update = (status: string) => request(app).put('/room-schedule/' + body.result).send({ status })
+  await update('in use').expect(200)
+  expect(await schedules.findOne(filter)).toMatchObject({ status: 'in use', boardAccessRevision: 1, boardPinRevision: null })
+  expect(await db.collection('game_capacity_locks').countDocuments()).toBe(0)
+  expect(await db.collection('board_order_locks').countDocuments()).toBe(0)
+  await update('finished').expect(200)
+  expect(await schedules.findOne(filter)).toMatchObject({ status: 'finished', boardAccessRevision: 2, boardPinRevision: 1 })
+  expect(await db.collection('game_capacity_locks').countDocuments()).toBe(0)
+  expect(await db.collection('board_order_locks').countDocuments()).toBe(0)
 })
