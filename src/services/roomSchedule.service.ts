@@ -626,7 +626,10 @@ class RoomScheduleService {
     )) {
       const bookingCheckIn = currentSchedule.status === RoomScheduleStatus.Booked && schedule.status === RoomScheduleStatus.InUse &&
         !schedule.newRoomId && (!schedule.roomType || schedule.roomType === currentSchedule.roomType)
-      updateOperations.$inc = { boardAccessRevision: 1, ...(bookingCheckIn ? {} : { boardPinRevision: 1 }) }
+      // Legacy BSON may contain null rather than an absent revision. $inc rejects null.
+      // The per-schedule gate protects this read/modify/write. Keep the existing PIN on check-in.
+      updateData.boardAccessRevision = (currentSchedule.boardAccessRevision ?? 0) + 1
+      if (!bookingCheckIn) updateData.boardPinRevision = (currentSchedule.boardPinRevision ?? 0) + 1
     }
     updateData.updatedAt = updatedAt
     if (schedule.updatedBy) {
@@ -876,7 +879,9 @@ class RoomScheduleService {
               if (await hasBoardPending(schedule._id) || await hasPendingFnbOrderForSchedule(schedule._id)) continue
               const closed = await release.write(() => databaseService.roomSchedule.updateOne(
                 { _id: schedule._id, status: schedule.status, startTime: schedule.startTime, roomId: schedule.roomId },
-                { $set: { status: RoomScheduleStatus.Finished, updatedAt }, $inc: { boardAccessRevision: 1, boardPinRevision: 1 } }
+                [{ $set: { status: RoomScheduleStatus.Finished, updatedAt,
+                  boardAccessRevision: { $add: [{ $ifNull: ['$boardAccessRevision', 0] }, 1] },
+                  boardPinRevision: { $add: [{ $ifNull: ['$boardPinRevision', 0] }, 1] } } }]
               ))
               if (!closed.modifiedCount) continue
               result.modifiedCount++

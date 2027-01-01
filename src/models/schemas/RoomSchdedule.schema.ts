@@ -89,9 +89,9 @@ export class RoomSchedule {
   // Dùng để tính tiền độc lập, không bị ảnh hưởng khi phòng vật lý đổi roomType về sau.
   roomType?: RoomType
   // Rotate guest access on lifecycle changes, not staff notes.
-  boardAccessRevision?: number
+  boardAccessRevision?: number = 0
   // Keep the booking PIN when the guest checks in; rotate on session closure or relocation.
-  boardPinRevision?: number
+  boardPinRevision?: number = 0
 
   // 🆕 Mã booking 4 chữ số cho khách hàng (dễ nhớ, dễ tra cứu)
   bookingCode?: string // Mã 4 chữ số (0000-9999) - unique trong cùng ngày
