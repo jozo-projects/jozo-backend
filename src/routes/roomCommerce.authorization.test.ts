@@ -14,8 +14,8 @@ jest.mock('~/services/roomDeviceAuthorization.foundation', () => ({ RoomDeviceAu
 jest.mock('~/utils/jwt', () => ({ verifyToken: async (token: string) => { if (!['staff', 'admin', 'client', 'refresh'].includes(token)) throw Error(); return { token_type: token === 'refresh' ? 1 : 0, user_id: token } } }))
 jest.mock('~/services/users.services', () => ({ usersServices: { getUserById: getUser } }))
 jest.mock('~/services/database.service', () => ({ __esModule: true, default: {
-  roomDeviceAuthorizationStore: { collection: () => ({}) },
-  rooms: { findOne: async (q: any) => q.roomId === 1 ? { _id: roomA } : q.roomId === 2 ? { _id: roomB } : q._id?.equals(roomA) ? { _id: roomA } : q._id?.equals(roomB) ? { _id: roomB } : null },
+  roomDeviceAuthorizationStore: { collection: () => ({ findOne: async () => ({ enabled: process.env.HTTP_ROOM_DEVICE_AUTH === 'true' }) }) },
+  rooms: { findOne: async (q: any) => q.roomId === 3 ? { _id: roomB, roomType: 'board_game' } : q.roomId === 1 ? { _id: roomA } : q.roomId === 2 ? { _id: roomB } : q._id?.equals(roomA) ? { _id: roomA } : q._id?.equals(roomB) ? { _id: roomB } : null },
   roomSchedule: { findOne: async (q: any) => q._id.toString() === scheduleA ? { roomId: roomA } : q._id.toString() === scheduleB ? { roomId: roomB } : null }
 } }))
 jest.mock('~/controllers/roomScheduleFnb.controller', () => ({ getClientFnbOrderByRoomSchedule: hit, submitClientCart: hit }))
@@ -57,4 +57,12 @@ test('verified staff and admin may access known targets, clients and refresh tok
   }
   expect((await request(app).get('/gifts/room/9').set('Authorization', 'Bearer staff')).status).toBe(401)
   expect(hit).toHaveBeenCalledTimes(paths.length * 2)
+})
+
+test('legacy room endpoints remain protected for board games with device auth off', async () => {
+  for (const path of ['3', '03', '3anything']) {
+    await request(app).get('/client/fnb/orders/room/' + path).expect(401)
+    await request(app).post('/client/fnb/orders/room/' + path + '/submit-cart').send(body).expect(401)
+  }
+  expect(hit).not.toHaveBeenCalled()
 })

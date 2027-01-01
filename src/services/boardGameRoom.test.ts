@@ -6,6 +6,7 @@ import { roomTypeFieldToEnum } from '~/utils/roomType'
 import databaseService from './database.service'
 import { onlineBookingService } from './onlineBooking.service'
 
+jest.mock('./redis.service', () => ({ __esModule: true, default: {} }))
 jest.mock('./room.service', () => ({ __esModule: true, default: {} }))
 jest.mock('./bill.service', () => ({ __esModule: true, default: {} }))
 jest.mock('./database.service', () => ({ __esModule: true, default: { rooms: { find: jest.fn() }, getRevenueLedgerStore: jest.fn(() => ({})) } }))

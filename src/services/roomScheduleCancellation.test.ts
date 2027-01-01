@@ -3,6 +3,7 @@ import { RoomScheduleStatus } from '~/constants/enum'
 import databaseService from './database.service'
 import { roomScheduleService } from './roomSchedule.service'
 
+jest.mock('./gameCapacityLock', () => ({ withGameCapacityLock: (_db: unknown, work: () => Promise<unknown>) => work() }))
 jest.mock('./database.service', () => ({ __esModule: true, default: { roomSchedule: { findOne: jest.fn(), updateOne: jest.fn() }, rooms: { findOne: jest.fn() } } }))
 jest.mock('./redis.service', () => ({ __esModule: true, default: { del: jest.fn() } }))
 jest.mock('./room.service', () => ({ assertRoomNotInMaintenance: jest.fn(), emitScheduleChanged: jest.fn(), resolveRoomIndex: jest.fn(), roomEventEmitter: { emit: jest.fn() } }))

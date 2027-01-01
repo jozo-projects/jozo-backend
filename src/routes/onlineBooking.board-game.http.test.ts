@@ -3,6 +3,8 @@ import request from 'supertest'
 import { MongoMemoryServer } from 'mongodb-memory-server'
 import { MongoClient, Db, ObjectId } from 'mongodb'
 import { execFileSync } from 'child_process'
+import roomScheduleRouter from './roomSchedule.routes'
+import { setGameCapacity } from '~/services/gameCapacity'
 import onlineBookingRouter from './onlineBooking.routes'
 import { roomScheduleService } from '~/services/roomSchedule.service'
 import { bookingService } from '~/services/booking.service'
@@ -17,15 +19,22 @@ jest.mock('~/services/database.service', () => ({ __esModule: true, default: {
   getRevenueLedgerStore: () => ({})
 } }))
 jest.mock('~/services/room.service', () => ({ emitBookingNotification: jest.fn(), emitScheduleChanged: jest.fn(), resolveRoomIndex: jest.fn(async () => '2'), assertRoomNotInMaintenance: jest.fn(), roomEventEmitter: { emit: jest.fn() } }))
-jest.mock('~/services/fnbOrder.service', () => ({ __esModule: true, default: { upsertFnbOrder: jest.fn() } }))
+jest.mock('~/services/fnbOrder.service', () => ({ __esModule: true, default: { createFnbOrder: jest.fn(), upsertFnbOrder: jest.fn() } }))
 jest.mock('~/services/redis.service', () => ({ __esModule: true, default: { del: jest.fn() } }))
 jest.mock('~/services/membership.service', () => ({ __esModule: true, default: {} }))
 jest.mock('~/middlewares/rateLimiter.middleware', () => ({ bookingLimiter: () => (_q: any, _s: any, n: any) => n(), lookupLimiter: () => (_q: any, _s: any, n: any) => n(), updateLimiter: () => (_q: any, _s: any, n: any) => n() }))
 jest.mock('./roomDeviceAuthorization.routes', () => ({ requireAdminAccessToken: (_q: any, _s: any, n: any) => n() }))
 
+jest.mock('~/middlewares/auth.middleware', () => ({
+  protect: () => (req: express.Request, _res: express.Response, next: express.NextFunction) => {
+    req.decoded_authorization = { user_id: 'staff' } as never
+    next()
+  }
+}))
+
 jest.setTimeout(30000)
 let mongo: MongoMemoryServer, client: MongoClient
-const app = express().use(express.json()).use('/bookings', onlineBookingRouter)
+const app = express().use(express.json()).use('/bookings', onlineBookingRouter).use('/room-schedule', roomScheduleRouter)
 app.use((error: any, _req: any, res: any, _next: any) => res.status(error.status || 500).json({ message: error.message }))
 const boardId = new ObjectId(), karaokeId = new ObjectId()
 const day = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10)
@@ -153,4 +162,82 @@ it('ignores cancelled and finished schedules and never allocates a board room to
   // Existing karaoke parser interprets a Z input as Vietnam wall time; preserve its contract.
   const karaoke = await post({ roomType: 'Small', activityType: 'music-box', startTime: `${day}T12:00:00Z`, endTime: `${day}T13:00:00Z` }).expect(201)
   expect(karaoke.body.schedule.roomId).toBe(karaokeId.toString())
+})
+
+const staffBooking = {
+  roomId: boardId.toString(), status: 'booked', roomType: 'board_game',
+  startTime: day + 'T05:00:00Z', endTime: day + 'T06:00:00Z'
+}
+const staffPost = (extra = {}) => request(app).post('/room-schedule').send({ ...staffBooking, ...extra })
+
+it('rejects incompatible activities before writes and immediately accepts the next request at zero capacity', async () => {
+  const schedules = db.collection('room_schedules')
+  const locks = db.collection('game_capacity_locks')
+  await post({ activityType: 'music-box' }).expect(400)
+  await staffPost({ activityType: 'music-box' }).expect(400)
+  await staffPost({ roomType: 'medium', activityType: 'board-game' }).expect(400)
+  expect(await locks.countDocuments()).toBe(0)
+  expect(await schedules.countDocuments()).toBe(0)
+  const { body } = await staffPost().expect(201)
+  const filter = { _id: new ObjectId(body.result) }
+  const update = (data: object) => request(app).put('/room-schedule/' + body.result).send(data)
+  const before = await schedules.findOne(filter)
+  expect(before).toMatchObject({ activityType: 'board-game' })
+  await update({ activityType: 'nintendo-switch', note: 'bad' }).expect(400)
+  expect(await locks.countDocuments()).toBe(0)
+  expect(await schedules.findOne(filter)).toEqual(before)
+  await update({ activityType: 'board-game', note: 'ok' }).expect(200)
+  await schedules.updateOne(filter, { $unset: { roomType: '' }, $set: { activityType: 'music-box' } })
+  await update({ status: 'in use' }).expect(200)
+  expect(await schedules.findOne(filter)).toMatchObject({ activityType: 'board-game', roomType: 'board_game' })
+  await update({ roomType: 'Dorm' }).expect(409)
+  await setGameCapacity(db, 1)
+  await update({ roomType: 'Medium' }).expect(200)
+  expect((await schedules.findOne(filter))?.activityType).toBeUndefined()
+  await update({ roomType: 'Dorm' }).expect(200)
+  expect(await schedules.findOne(filter)).toMatchObject({ activityType: 'nintendo-switch' })
+})
+
+it('rejects malformed staff identifiers without stranding the lock', async () => {
+  await staffPost({ roomId: 'bad' }).expect(400)
+  await request(app).put('/room-schedule/bad').send({ status: 'booked' }).expect(400)
+  await request(app).put('/room-schedule/' + boardId).send({ newRoomId: 'bad' }).expect(400)
+  expect(await db.collection('game_capacity_locks').countDocuments()).toBe(0)
+  await staffPost({ activityType: 'board-game' }).expect(201)
+})
+
+it.each(['music-box', 'nintendo-switch', 'music-box-and-nintendo-switch'])('preserves %s on ordinary room updates', async activityType => {
+  await setGameCapacity(db, 1)
+  const { body } = await staffPost({ roomId: String(karaokeId), roomType: 'Large', activityType }).expect(201)
+  await request(app).put('/room-schedule/' + body.result).send({ status: 'in use' }).expect(200)
+  expect(await db.collection('room_schedules').findOne({ _id: new ObjectId(body.result) })).toMatchObject({ activityType })
+})
+
+it.each([{ customerPhone: 123 }, { customerName: {} }])('rejects non-string online contact data %j without poisoning the lock', async bad => {
+  await post(bad).expect(400)
+  expect(await db.collection('game_capacity_locks').countDocuments()).toBe(0)
+  await post().expect(201)
+})
+
+it('preserves original Board Game selection on relocation with a missing snapshot', async () => {
+  const { body } = await staffPost().expect(201)
+  const filter = { _id: new ObjectId(body.result) }
+  const schedules = db.collection('room_schedules')
+  await schedules.updateOne(filter, { $unset: { roomType: '', activityType: '' }, $set: { originalRoomType: 'board_game' } })
+  await request(app).put('/room-schedule/' + body.result).send({ newRoomId: String(karaokeId), roomType: 'Large' }).expect(200)
+  expect(await schedules.findOne(filter)).toMatchObject({ roomType: 'board_game', activityType: 'board-game', roomId: karaokeId })
+})
+
+it.each([123, {}])('rejects malformed online note %j before taking the capacity lock', async note => {
+  await post({ note }).expect(400)
+  expect(await db.collection('game_capacity_locks').countDocuments()).toBe(0)
+  await post({ note: null }).expect(201)
+})
+
+it.each([123, {}])('rejects malformed staff roomType %j on both writes', async roomType => {
+  await staffPost({ roomType }).expect(400)
+  const { body } = await staffPost().expect(201)
+  await request(app).put('/room-schedule/' + body.result).send({ roomType }).expect(400)
+  expect(await db.collection('game_capacity_locks').countDocuments()).toBe(0)
+  await request(app).put('/room-schedule/' + body.result).send({ activityType: 'board-game' }).expect(200)
 })

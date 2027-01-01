@@ -1,3 +1,7 @@
+import { hasBoardPending } from './boardPending'
+import { acquireBoardGate } from './boardGameGate'
+import { boardOptionPrice } from '~/utils/boardOptionPrice'
+import { resolveEffectiveCustomizationGroups } from './fnbMenuCustomization.service'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable no-unused-vars */
 import axios from 'axios'
@@ -1122,7 +1126,11 @@ export class BillService {
         const menuItem = await this.findMenuItemById(line.itemId, menu)
 
         if (menuItem) {
-          const price = this.parsePrice(menuItem.price)
+          let price = this.parsePrice(menuItem.price)
+          if (effectiveRoomType === RoomType.BoardGame && line.selections?.length) {
+            const product = await fnbMenuItemService.getMenuItemById(line.itemId)
+            if (product) price += boardOptionPrice(await resolveEffectiveCustomizationGroups(product), line.selections)
+          }
           if (price === 0) {
             console.error(`Invalid price for menu item ${menuItem.name}: ${menuItem.price}`)
             continue
@@ -2380,6 +2388,7 @@ export class BillService {
       reason?: string
     }
   }> {
+    let releaseBoard: Awaited<ReturnType<typeof acquireBoardGate>> | undefined
     try {
       // Import membershipService ở đây để tránh circular dependency
       const membershipService = require('./membership.service').default
@@ -2429,10 +2438,20 @@ export class BillService {
         console.warn(`Invoice ${billData.invoiceCode} đã được tích điểm rồi, bỏ qua tích điểm`)
       }
 
+      // Lock by schedule before resolving its mutable room type. Separate tables never contend.
+      releaseBoard = await acquireBoardGate(String(billData.scheduleId), 'checkout')
       const schedule = await databaseService.roomSchedule.findOne({
         _id: new ObjectId(billData.scheduleId)
       })
 
+      if (schedule?.roomType === RoomType.BoardGame) {
+        if (await databaseService.bills.findOne({ scheduleId: schedule._id })) {
+          throw new ErrorWithStatus({ status: 409, message: 'Bàn đã chốt bill.' })
+        }
+        if ((await hasBoardPending(schedule._id)) || (await hasPendingFnbOrderForSchedule(billData.scheduleId))) {
+          throw new ErrorWithStatus({ status: 409, message: 'Vui lòng xử lý đơn đang chờ trước khi chốt bàn.' })
+        }
+      }
       // 4. Lấy phone_number từ bill hoặc schedule
       let customerPhone = billData.customerPhone
       if (!customerPhone && schedule?.customerPhone) {
@@ -2524,14 +2543,16 @@ export class BillService {
       }
 
       // 6. Lưu bill và đóng sổ doanh thu (phòng / F&B) trong một transaction.
-      if ((billToSave.items ?? []).some(isPositiveRevenueBillItem)) {
-        await persistRoomBillWithRevenue(billToSave, createRoomBillRevenuePersistence(Boolean(billToSave.birthday)))
-      } else if (billToSave.birthday) {
-        const persistence = createRoomBillRevenuePersistence(true)
-        await persistence.withTransaction((session) => persistence.insertBill(billToSave, session).then(() => undefined))
-      } else {
-        await databaseService.bills.insertOne(billToSave)
-      }
+      await releaseBoard.write(async () => {
+        if ((billToSave.items ?? []).some(isPositiveRevenueBillItem)) {
+          await persistRoomBillWithRevenue(billToSave, createRoomBillRevenuePersistence(Boolean(billToSave.birthday)))
+        } else if (billToSave.birthday) {
+          const persistence = createRoomBillRevenuePersistence(true)
+          await persistence.withTransaction((session) => persistence.insertBill(billToSave, session).then(() => undefined))
+        } else {
+          await databaseService.bills.insertOne(billToSave)
+        }
+      })
 
       // 7. Tự động tích điểm membership (nếu có customerPhone và chưa tích điểm trước đó)
       const membershipResult: {
@@ -2620,6 +2641,8 @@ export class BillService {
     } catch (error) {
       console.error('Lỗi khi lưu bill:', error)
       throw error
+    } finally {
+      await releaseBoard?.()
     }
   }
 

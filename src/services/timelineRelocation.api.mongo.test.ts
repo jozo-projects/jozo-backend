@@ -1,3 +1,4 @@
+import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import express from 'express'
 import request from 'supertest'
 import { MongoClient, ObjectId } from 'mongodb'
@@ -29,9 +30,11 @@ const move = (id: ObjectId, body: object) => request(app).post(`/room-schedule/$
 const expected = { expectedRoomId: a.toHexString(), expectedStartTime: start.toISOString() }
 const swap = { ...expected, targetId: t.toHexString(), targetExpectedRoomId: b.toHexString(), targetExpectedStartTime: later.toISOString() }
 
+jest.setTimeout(90000)
+let repl: MongoMemoryReplSet
 beforeAll(async () => {
-  // Hard-coded disposable local endpoint; never read a deployment Mongo URI.
-  client = await MongoClient.connect('mongodb://127.0.0.1:27987/?replicaSet=jozo_disposable', { serverSelectionTimeoutMS: 5000 })
+  repl = await MongoMemoryReplSet.create({ replSet: { count: 1 } })
+  client = await MongoClient.connect(repl.getUri())
   mockDb = new DatabaseService(client, client.db(dbName))
 })
 beforeEach(async () => {
@@ -43,7 +46,7 @@ beforeEach(async () => {
     { _id: t, roomId: b, status: RoomScheduleStatus.Booked, startTime: later, endTime: new Date('2099-01-01T13:30:00Z') }
   ] as never)
 })
-afterAll(async () => { if (client) { await client.db(dbName).dropDatabase(); await client.close() } })
+afterAll(async () => { if (client) { await client.db(dbName).dropDatabase(); await client.close() } await repl?.stop() })
 describe('relocation service on a disposable replica set', () => {
   it('moves to an empty room preserving start and end', async () => {
     await roomScheduleService.relocateTimeline(s.toHexString(), { ...expected, roomId: b.toHexString() })
@@ -124,9 +127,21 @@ it('swaps linked slots within one booking', async () => {
 it('rolls back schedule when linked booking update fails', async () => {
   const bookingId = new ObjectId()
   await mockDb.bookings.insertOne({ _id: bookingId, status: 'confirmed', room_schedules: [s.toHexString()], booking_date: '2099-01-01', time_slots: ['17:00-18:00'], room_type: 'small' } as never)
-  await client.db(dbName).command({ collMod: mockDb.bookings.collectionName, validator: { $nor: [{ _id: bookingId }] }, validationLevel: 'strict', validationAction: 'error' })
-  expect((await move(s, swap)).status).toBe(500)
-  expect(await mockDb.roomSchedule.findOne({ _id: s })).toMatchObject({ roomId: a, startTime: start })
+  await mockDb.rooms.updateOne({ _id: a }, { $set: { roomType: RoomType.BoardGame } })
+  const before = await mockDb.roomSchedule.findOne({ _id: s })
+  // A room-only swap leaves slots unchanged, so Mongo may skip validation on a no-op update.
+  const bookings = mockDb.bookings
+  const getter = jest.spyOn(mockDb, 'bookings', 'get').mockReturnValue(bookings)
+  const write = jest.spyOn(bookings, 'updateOne').mockRejectedValueOnce(new Error('Uncertain linked booking write'))
+  try {
+    await move(s, swap).expect(500)
+    expect(write).toHaveBeenCalledTimes(1)
+  } finally {
+    write.mockRestore()
+    getter.mockRestore()
+  }
+  expect(await mockDb.roomSchedule.findOne({ _id: s })).toEqual(before)
+  expect(await client.db(dbName).collection('game_capacity_locks').countDocuments()).toBe(1)
   expect((await mockDb.bookings.findOne({ _id: bookingId }))?.time_slots).toEqual(['17:00-18:00'])
 })
 it('moves a standalone customer-origin schedule without a legacy booking record', async () => {
@@ -196,4 +211,36 @@ it('serializes competing booking conversions for the same room and time', async 
   const responses = await Promise.all(ids.map(id => request(app).post(`/room-schedule/convert-booking/${id}`)))
   expect(responses.map(r => r.status).sort()).toEqual([200, 409])
   expect(await mockDb.roomSchedule.countDocuments()).toBe(3)
+})
+
+describe('POST relocate with zero Nintendo capacity', () => {
+  beforeEach(async () => {
+    await client.db(dbName).collection('online_game_booking_config').updateOne({}, { $set: { capacity: 0 } })
+  })
+
+  it.each(['physical', 'original', 'snapshot'])('keeps Board Game from the %s source across a move', async mode => {
+    if (mode === 'physical') await mockDb.rooms.updateOne({ _id: a }, { $set: { roomType: RoomType.BoardGame } })
+    if (mode === 'original') await mockDb.roomSchedule.updateOne({ _id: s }, { $set: { originalRoomType: RoomType.BoardGame } })
+    if (mode === 'snapshot') await mockDb.roomSchedule.updateOne({ _id: s }, { $set: { roomType: RoomType.BoardGame, activityType: 'music-box' } })
+    await move(s, { ...expected, roomId: b.toHexString() }).expect(200)
+    expect(await mockDb.roomSchedule.findOne({ _id: s })).toMatchObject({
+      roomId: b, actualRoomType: RoomType.Small, roomType: RoomType.BoardGame, activityType: 'board-game'
+    })
+    expect(await client.db(dbName).collection('game_capacity_locks').countDocuments()).toBe(0)
+  })
+
+  it('resolves both swap participants before checking capacity and preserves an existing karaoke snapshot', async () => {
+    await mockDb.rooms.updateOne({ _id: b }, { $set: { roomType: RoomType.BoardGame } })
+    await mockDb.roomSchedule.updateOne({ _id: s }, { $set: { roomType: RoomType.Large, activityType: 'music-box' } })
+    await move(s, swap).expect(200)
+    expect(await mockDb.roomSchedule.findOne({ _id: s })).toMatchObject({ roomId: b, roomType: RoomType.Large, activityType: 'music-box' })
+    expect(await mockDb.roomSchedule.findOne({ _id: t })).toMatchObject({ roomId: a, roomType: RoomType.BoardGame, activityType: 'board-game' })
+  })
+
+  it('cannot bypass Nintendo capacity by moving to a physical Board Game room', async () => {
+    await mockDb.rooms.updateOne({ _id: b }, { $set: { roomType: RoomType.BoardGame } })
+    await mockDb.roomSchedule.updateOne({ _id: s }, { $set: { activityType: 'nintendo-switch' } })
+    await move(s, { ...expected, roomId: b.toHexString() }).expect(409)
+    expect(await mockDb.roomSchedule.findOne({ _id: s })).toMatchObject({ roomId: a, activityType: 'nintendo-switch' })
+  })
 })

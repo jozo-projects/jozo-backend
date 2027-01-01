@@ -1,3 +1,6 @@
+import { hasBoardPending } from './boardPending'
+import { acquireBoardGate, BoardGate } from './boardGameGate'
+import { hasPendingFnbOrderForSchedule } from './fnbPendingOrder.service'
 import { ObjectId, WithId } from 'mongodb'
 import { parsePeopleCount } from '~/utils/peopleCount'
 import { assertGameCapacity } from './gameCapacity'
@@ -41,6 +44,20 @@ type ClientBooking = {
   customer_phone?: string
 }
 
+function validateObjectId(value: string) {
+  if (typeof value !== 'string' || !ObjectId.isValid(value)) {
+    throw new ErrorWithStatus({ message: 'Invalid ObjectId', status: HTTP_STATUS_CODE.BAD_REQUEST })
+  }
+}
+
+function validateScheduleFields(schedule: IRoomScheduleRequestBody) {
+  for (const value of [schedule.roomType, schedule.note, schedule.customerPhone]) {
+    if (value != null && typeof value !== 'string') {
+      throw new ErrorWithStatus({ message: 'Invalid schedule field type', status: HTTP_STATUS_CODE.BAD_REQUEST })
+    }
+  }
+}
+
 /**
  * RoomScheduleService
  * Cung cấp các hàm xử lý nghiệp vụ cho event lịch phòng.
@@ -56,12 +73,27 @@ class RoomScheduleService {
         const source = await databaseService.roomSchedule.findOne({ _id: new ObjectId(id) }, { session })
         const target = body.targetId ? await databaseService.roomSchedule.findOne({ _id: new ObjectId(body.targetId) }, { session }) : null
         if (!source || !source.roomId.equals(new ObjectId(body.expectedRoomId)) || source.startTime.getTime() !== Date.parse(body.expectedStartTime) || (body.targetId && (!target || !target.roomId.equals(new ObjectId(body.targetExpectedRoomId!)) || target.startTime.getTime() !== Date.parse(body.targetExpectedStartTime!)))) return bad()
-        const planned = planTimelineRelocation(source, target ? { target } : { roomId: new ObjectId(body.roomId!), startTime: source.startTime }, [])
+        // Resolve each booking against its source room before a move or a swap changes roomId.
+        const destinationId = target?.roomId ?? new ObjectId(body.roomId!)
+        const rooms = await databaseService.rooms.find({ _id: { $in: [source.roomId, destinationId] } }, { session }).toArray()
+        const withSnapshot = (item: RoomSchedule): RoomSchedule => {
+          const roomType = item.roomType || item.originalRoomType || rooms.find(r => r._id.equals(item.roomId))?.roomType
+          if (!roomType || typeof roomType !== 'string' || !roomType.trim()) return bad()
+          const type = roomType.trim().toLowerCase()
+          const fixed = type === 'board_game' || type === 'dorm'
+          return {
+            ...item,
+            roomType: roomType as RoomType,
+            ...(fixed ? { activityType: resolveBookingActivity(type) } : {})
+          }
+        }
+        const moving = withSnapshot(source)
+        const destination = target ? { target: withSnapshot(target) } : { roomId: destinationId, startTime: source.startTime }
+        const planned = planTimelineRelocation(moving, destination, [])
         if (planned.some((s, i) => getDateOfUseFromDate(s.startTime) !== getDateOfUseFromDate((i ? target! : source).startTime))) return bad()
-        const rooms = await databaseService.rooms.find({ _id: { $in: planned.map(s => s.roomId) } }, { session }).toArray()
         if (planned.some(s => !rooms.some(r => r._id.equals(s.roomId) && r.status !== RoomStatus.Maintenance))) return bad()
         const all = await databaseService.roomSchedule.find({ status: { $nin: [RoomScheduleStatus.Cancelled, RoomScheduleStatus.Finished] } }, { session }).toArray()
-        planTimelineRelocation(source, target ? { target } : { roomId: planned[0].roomId, startTime: planned[0].startTime }, all)
+        planTimelineRelocation(moving, destination, all)
         const remaining = all.filter(s => !planned.some(p => p._id?.equals(s._id)))
         for (const item of planned) {
           if (consumesMachineCapacity(item) && !hasMachineCapacity(capacity, { start: item.startTime, end: item.endTime! }, [...remaining, ...planned.filter(p => !p._id?.equals(item._id))].filter(s => ['booked', 'in use'].includes(s.status) && consumesMachineCapacity(s)).map(s => ({ start: s.startTime, end: s.endTime ?? null })))) return bad()
@@ -69,7 +101,11 @@ class RoomScheduleService {
         for (const item of planned) {
           const original = item._id!.equals(source._id) ? source : target!
           const room = rooms.find(r => r._id.equals(item.roomId))!
-          const result = await databaseService.roomSchedule.updateOne({ _id: item._id, status: RoomScheduleStatus.Booked, roomId: original.roomId, startTime: original.startTime, endTime: original.endTime }, { $set: { roomId: item.roomId, startTime: item.startTime, endTime: item.endTime, updatedAt: new Date(), actualRoomType: room.roomType as RoomType }, ...(item.roomId.equals(original.roomId) ? {} : { $push: { roomChangeLogs: { fromRoomId: original.roomId, toRoomId: item.roomId, changedAt: new Date(), changedBy: 'timeline' } } }) }, { session })
+          const snapshot = {
+            ...(!original.roomType ? { roomType: item.roomType } : {}),
+            ...(item.activityType !== original.activityType ? { activityType: item.activityType } : {})
+          }
+          const result = await databaseService.roomSchedule.updateOne({ _id: item._id, status: RoomScheduleStatus.Booked, roomId: original.roomId, startTime: original.startTime, endTime: original.endTime }, { $set: { ...snapshot, roomId: item.roomId, startTime: item.startTime, endTime: item.endTime, updatedAt: new Date(), actualRoomType: room.roomType as RoomType }, ...(item.roomId.equals(original.roomId) ? {} : { $push: { roomChangeLogs: { fromRoomId: original.roomId, toRoomId: item.roomId, changedAt: new Date(), changedBy: 'timeline' } } }) }, { session })
           if (result.matchedCount !== 1) return bad()
         }
         // A customer-origin schedule may be standalone (online booking) or linked to
@@ -314,6 +350,9 @@ class RoomScheduleService {
    * @returns id của lịch phòng vừa tạo
    */
   async createSchedule(schedule: IRoomScheduleRequestBody) {
+    validateScheduleFields(schedule)
+    validateObjectId(schedule.roomId)
+    if (schedule.promotionId) validateObjectId(schedule.promotionId)
     return withGameCapacityLock(databaseService.roomDeviceAuthorizationStore, () => this.createScheduleLocked(schedule))
   }
 
@@ -454,10 +493,36 @@ class RoomScheduleService {
    * @returns Số lượng bản ghi được cập nhật
    */
   async updateSchedule(id: string, schedule: IRoomScheduleRequestBody) {
-    return withGameCapacityLock(databaseService.roomDeviceAuthorizationStore, () => this.updateScheduleLocked(id, schedule))
+    validateScheduleFields(schedule)
+    validateObjectId(id)
+    if (schedule.newRoomId) validateObjectId(schedule.newRoomId)
+    if (schedule.promotionId != null && schedule.promotionId !== '') validateObjectId(schedule.promotionId)
+    return withGameCapacityLock(databaseService.roomDeviceAuthorizationStore, async () => {
+      const current = await databaseService.roomSchedule.findOne({ _id: new ObjectId(id) })
+      if (!current) return this.updateScheduleLocked(id, schedule)
+      const effectiveType = current.roomType || current.originalRoomType || (await databaseService.rooms.findOne({ _id: current.roomId }))?.roomType
+      const isBoard = (value: unknown) => typeof value === "string" && value.trim().toLowerCase() === RoomType.BoardGame
+      if (!isBoard(effectiveType) && !isBoard(schedule.roomType) && !schedule.newRoomId)
+        return this.updateScheduleLocked(id, schedule)
+      const release = await acquireBoardGate(id)
+      try {
+        const changesSession =
+          schedule.newRoomId ||
+          schedule.status !== undefined ||
+          schedule.roomType !== undefined ||
+          schedule.startTime !== undefined ||
+          schedule.endTime !== undefined
+        if (changesSession && ((await hasBoardPending(current._id)) || (await hasPendingFnbOrderForSchedule(id)))) {
+          throw new ErrorWithStatus({ status: 409, message: 'Vui lòng xử lý đơn đang chờ trước khi sửa lịch.' })
+        }
+        return await this.updateScheduleLocked(id, schedule, release)
+      } finally {
+        await release()
+      }
+    })
   }
 
-  private async updateScheduleLocked(id: string, schedule: IRoomScheduleRequestBody) {
+  private async updateScheduleLocked(id: string, schedule: IRoomScheduleRequestBody, gate?: BoardGate) {
     const updateData: Partial<RoomSchedule> = {}
     const updateOperations: Record<string, any> = { $set: updateData }
     const updatedAt = new Date()
@@ -555,13 +620,21 @@ class RoomScheduleService {
       if (!Object.keys(updateOperations.$unset).length) delete updateOperations.$unset
     }
     // Có thể cập nhật thêm thông tin audit như updatedBy nếu cần
+    if (currentSchedule.roomType === RoomType.BoardGame && (
+      schedule.newRoomId || (schedule.status && schedule.status !== currentSchedule.status) ||
+      (schedule.roomType && schedule.roomType !== currentSchedule.roomType)
+    )) {
+      const bookingCheckIn = currentSchedule.status === RoomScheduleStatus.Booked && schedule.status === RoomScheduleStatus.InUse &&
+        !schedule.newRoomId && (!schedule.roomType || schedule.roomType === currentSchedule.roomType)
+      updateOperations.$inc = { boardAccessRevision: 1, ...(bookingCheckIn ? {} : { boardPinRevision: 1 }) }
+    }
     updateData.updatedAt = updatedAt
     if (schedule.updatedBy) {
       updateData.updatedBy = schedule.updatedBy
     }
 
     // Khi đổi phòng: bỏ qua roomType từ FE — schedule giữ size đã chốt
-    if (schedule.roomType !== undefined && !schedule.newRoomId) {
+    if (schedule.roomType && !schedule.newRoomId) {
       updateData.roomType = schedule.roomType
     }
     if (schedule.note !== undefined) {
@@ -603,12 +676,28 @@ class RoomScheduleService {
     }
     // Do not let a stale draft save race a member change or a completed checkout.
     const draftGuard = schedule.birthdayDraft !== undefined ? { customerPhone: currentSchedule.customerPhone !== undefined ? currentSchedule.customerPhone : { $exists: false }, status: currentSchedule.status } : {}
-    if (schedule.activityType !== undefined) updateData.activityType = resolveBookingActivity(String(updateData.roomType ?? currentSchedule.roomType ?? ''), schedule.activityType, schedule.note)
+    const changesActivity =
+      schedule.activityType !== undefined || schedule.roomType !== undefined ||
+      schedule.status !== undefined || !!schedule.newRoomId
+    if (changesActivity) {
+      // A legacy move must use the source room, never the destination's pricing category.
+      const snapshot = updateData.roomType || currentSchedule.roomType || currentSchedule.originalRoomType
+      const type = snapshot || (await databaseService.rooms.findOne({ _id: currentSchedule.roomId }))?.roomType
+      const normalized = String(type ?? '').trim().toLowerCase()
+      const fixed = normalized === 'board_game' || normalized === 'dorm'
+      if (!currentSchedule.roomType && type && (fixed || schedule.newRoomId)) updateData.roomType = type as RoomType
+      if (fixed || schedule.activityType !== undefined) {
+        updateData.activityType = resolveBookingActivity(normalized, schedule.activityType, schedule.note)
+      } else if (updateData.roomType && currentSchedule.activityType === 'board-game') {
+        updateOperations.$unset = { ...updateOperations.$unset, activityType: '' }
+      }
+    }
     // Recheck changed time, activity or status, excluding this schedule itself.
-    if (schedule.startTime !== undefined || schedule.endTime !== undefined || schedule.status !== undefined || schedule.activityType !== undefined || schedule.roomType !== undefined || schedule.note !== undefined) {
+    if (schedule.startTime !== undefined || schedule.endTime !== undefined || changesActivity || schedule.note !== undefined) {
       await assertGameCapacity({ ...currentSchedule, ...updateData }, databaseService.roomDeviceAuthorizationStore, databaseService.roomSchedule, currentSchedule._id)
     }
-    const result = await databaseService.roomSchedule.updateOne({ _id: new ObjectId(id), ...draftGuard, ...(cancelling ? { status: currentSchedule.status } : {}) }, updateOperations)
+    const save = () => databaseService.roomSchedule.updateOne({ _id: new ObjectId(id), ...draftGuard, ...(cancelling ? { status: currentSchedule.status } : {}) }, updateOperations)
+    const result = await (gate ? gate.write(save) : save())
     if (schedule.birthdayDraft !== undefined && result.matchedCount === 0) throw new ErrorWithStatus({ message: 'Lịch đã thay đổi. Vui lòng tải lại.', status: 409 })
     if (cancelling && result.matchedCount === 0) throw new ErrorWithStatus({ message: 'Schedule changed; please try again', status: 409 })
 
@@ -764,6 +853,7 @@ class RoomScheduleService {
       // Cập nhật tất cả các event có startTime nhỏ hơn endOfDay và status là một trong các trạng thái cần tổng kết
       const result = await databaseService.roomSchedule.updateMany(
         {
+          roomType: { $ne: RoomType.BoardGame },
           startTime: { $lt: endOfDay },
           status: {
             $in: [
@@ -779,6 +869,25 @@ class RoomScheduleService {
 
       const updatedAt = new Date()
       for (const schedule of schedulesToFinish) {
+        if (schedule.roomType === RoomType.BoardGame) {
+          try {
+            const release = await acquireBoardGate(String(schedule._id))
+            try {
+              if (await hasBoardPending(schedule._id) || await hasPendingFnbOrderForSchedule(schedule._id)) continue
+              const closed = await release.write(() => databaseService.roomSchedule.updateOne(
+                { _id: schedule._id, status: schedule.status, startTime: schedule.startTime, roomId: schedule.roomId },
+                { $set: { status: RoomScheduleStatus.Finished, updatedAt }, $inc: { boardAccessRevision: 1, boardPinRevision: 1 } }
+              ))
+              if (!closed.modifiedCount) continue
+              result.modifiedCount++
+            } finally {
+              await release()
+            }
+          } catch (error) {
+            console.error('Could not auto-close Board Game schedule', schedule._id, error)
+            continue
+          }
+        }
         await this.clearRoomCache(schedule.roomId.toString())
         await this.notifyScheduleChanged('finished', {
           ...schedule,
@@ -799,6 +908,7 @@ class RoomScheduleService {
    * @returns mảng các ObjectID của room schedules đã tạo
    */
   async createSchedulesFromBooking(bookingId: string) {
+    validateObjectId(bookingId)
     return withGameCapacityLock(databaseService.roomDeviceAuthorizationStore, () => this.createSchedulesFromBookingLocked(bookingId))
   }
 

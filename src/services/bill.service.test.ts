@@ -15,6 +15,7 @@ jest.mock('./birthdayBenefit.service', () => ({ __esModule: true, default: { app
 jest.mock('./database.service', () => ({
   __esModule: true,
   default: {
+    getCollection: () => ({ insertOne: async () => ({}), deleteOne: async () => ({deletedCount:1}) }),
     bills: { findOne: jest.fn(), insertOne: jest.fn(), updateOne: jest.fn() },
     rewardHistories: { findOne: jest.fn() },
     roomSchedule: { findOne: jest.fn() },
@@ -32,6 +33,9 @@ jest.mock('./fnbOrder.service', () => ({
     getOrderHistoryByRoomSchedule: jest.fn(),
     saveOrderHistory: jest.fn()
   }
+}))
+jest.mock('./fnbMenuCustomization.service', () => ({
+  resolveEffectiveCustomizationGroups: async () => [{ groupKey: 'size', options: [{optionKey:'L',priceDelta:3000}] }]
 }))
 jest.mock('./fnbMenuItem.service', () => ({
   __esModule: true,
@@ -148,6 +152,16 @@ describe('canonical checkout snapshot', () => {
     jest.mocked(databaseService.price.findOne).mockResolvedValue({ time_slots: [{ start: '00:00', end: '23:59', prices: [{ room_type: RoomType.Medium, price: 100000 }, { room_type: RoomType.BoardGame, price: 70000 }] }] } as never)
     const bill = await billService.getBill(scheduleId.toString(), end.toISOString(), PaymentMethod.Cash, undefined, start.toISOString())
     expect(bill.items).toEqual(expect.arrayContaining([expect.objectContaining({ price: 70000, quantity: 1 })]))
+  })
+  it('adds paid choices for each Board Game drink', async () => {
+    jest.mocked(databaseService.roomSchedule.findOne).mockResolvedValue({ ...schedule, roomType: RoomType.BoardGame } as never)
+    jest.mocked(databaseService.price.findOne).mockResolvedValue({ time_slots: [{ start: '00:00', end: '23:59', prices: [{ room_type: RoomType.Medium, price: 100000 }, { room_type: RoomType.BoardGame, price: 70000 }] }] } as never)
+    jest.mocked(fnbOrderService.getFnbOrdersByRoomSchedule).mockResolvedValue({
+      ...servedOrder, order: { lines: [{ itemId: String(drinkId), category: 'drink', quantity: 2,
+        selections: [{groupKey:'size', optionKey:'L'}] }] }
+    } as never)
+    const bill = await billService.getBill(scheduleId.toString(), end.toISOString(), PaymentMethod.Cash, undefined, start.toISOString())
+    expect(bill.items).toEqual(expect.arrayContaining([expect.objectContaining({ price: 18000, quantity: 2 })]))
   })
   it.each([
     [[{ start: '00:00', end: '23:59', prices: [{ room_type: RoomType.Medium, price: 100000 }] }]],
